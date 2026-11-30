@@ -69,14 +69,14 @@ importers:
         specifier: ^2.4.1
         version: 2.4.1(react-dom@19.2.1(react@19.2.1))(react@19.2.1)
       '@upstash/qstash':
-        specifier: ^2.7.6
-        version: 2.8.2
+        specifier: ^2.13.0
+        version: 2.13.0
       '@upstash/redis':
-        specifier: ^1.34.0
-        version: 1.35.3
+        specifier: ^1.41.1
+        version: 1.41.1
       '@upstash/workflow':
-        specifier: ^0.2.17
-        version: 0.2.18(react@19.2.1)
+        specifier: ^0.2.24
+        version: 0.2.24(react@19.2.1)
       '@vercel/analytics':
         specifier: ^1.3.1
         version: 1.5.0(next@16.0.10(@opentelemetry/api@1.9.0)(@playwright/test@1.57.0)(react-dom@19.2.1(react@19.2.1))(react@19.2.1))(react@19.2.1)
@@ -1594,14 +1594,14 @@ packages:
   '@ungap/structured-clone@1.3.0':
     resolution: {integrity: sha512-WmoN8qaIAo7WTYWbAZuG8PYEhn5fkz7dZrqTBZ7dtt//lL2Gwms1IcnQ5yHqjDfX8Ft5j4YzDM23f87zBfDe9g==}
 
-  '@upstash/qstash@2.8.2':
-    resolution: {integrity: sha512-gQMCs2YXmRJWGh28t3fsWuPTzGgVFVRBd4o5QeWM9l3HW8TMNwt1qzv5wtzzSlG7hv1ylEy/PQCznkxGcAwTfw==}
+  '@upstash/qstash@2.13.0':
+    resolution: {integrity: sha512-0ZWXXRZLAW68F6pmsJ7fl+D6O6DJJG67SYkOWUJYU+/3dJbigJEPFqCxLXfScwNAlmizHx6vF9nbFLPHwVlgBg==}
 
-  '@upstash/redis@1.35.3':
-    resolution: {integrity: sha512-hSjv66NOuahW3MisRGlSgoszU2uONAY2l5Qo3Sae8OT3/Tng9K+2/cBRuyPBX8egwEGcNNCF9+r0V6grNnhL+w==}
+  '@upstash/redis@1.41.1':
+    resolution: {integrity: sha512-HT5ixMRbylOM058GETYbh1DKV0Q5qL5bRf7YpOzpp3VR2YZNoYqsWznPvFWNFQEBTPcGANWoCDvA1+M2f6ub4w==}
 
-  '@upstash/workflow@0.2.18':
-    resolution: {integrity: sha512-puTN56oUKCLfRH0ykGYtzWc4Xm4u/I0siqQ3XiIv6umUWUR+O4O2Wgd24ix6Ez0Y8DBJxb9uaLmLzuz3UsTwcg==}
+  '@upstash/workflow@0.2.24':
+    resolution: {integrity: sha512-kP+KgQ2iyzG5FdndyZlpsbTQZ0rO1O2do1t8PRQqFFu+s7v8uvK1YUwkJGSc/SXFajm2fAoDxIklN2DkthVKKg==}
 
   '@vercel/analytics@1.5.0':
     resolution: {integrity: sha512-MYsBzfPki4gthY5HnYN7jgInhAZ7Ac1cYDoRWFomwGHWEX7odTEzbtg9kf/QSo7XEsEAqlQugA6gJ2WS2DEa3g==}
@@ -1864,9 +1864,6 @@ packages:
   cross-spawn@7.0.6:
     resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
     engines: {node: '>= 8'}
-
-  crypto-js@4.2.0:
-    resolution: {integrity: sha512-KALDyEYgpY+Rlob/iriUtjV6d5Eq+Y191A5g4UqLAi8CyGP9N1+FdVbkc1SxKc2r4YAYqG8JzO2KGL+AizD70Q==}
 
   cssesc@3.0.0:
     resolution: {integrity: sha512-/Tb/JcjK111nNScGob5MNtsntNM1aCNUDipB/TkwZFhyDrrE47SOx/18wF2bbjgc3ZzCSKW1T5nt5EbFoAz/Vg==}
@@ -5043,20 +5040,20 @@ snapshots:
 
   '@ungap/structured-clone@1.3.0': {}
 
-  '@upstash/qstash@2.8.2':
+  '@upstash/qstash@2.13.0':
     dependencies:
-      crypto-js: 4.2.0
       jose: 5.10.0
       neverthrow: 7.2.0
+      uncrypto: 0.1.3
 
-  '@upstash/redis@1.35.3':
+  '@upstash/redis@1.41.1':
     dependencies:
       uncrypto: 0.1.3
 
-  '@upstash/workflow@0.2.18(react@19.2.1)':
+  '@upstash/workflow@0.2.24(react@19.2.1)':
     dependencies:
       '@ai-sdk/openai': 1.3.24(zod@3.25.76)
-      '@upstash/qstash': 2.8.2
+      '@upstash/qstash': 2.13.0
       ai: 4.3.19(react@19.2.1)(zod@3.25.76)
       zod: 3.25.76
     transitivePeerDependencies:
@@ -5259,8 +5256,6 @@ snapshots:
       path-key: 3.1.1
       shebang-command: 2.0.0
       which: 2.0.2
-
-  crypto-js@4.2.0: {}
 
   cssesc@3.0.0: {}
 
