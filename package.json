@@ -65,6 +65,7 @@
     "resend": "^4.0.0",
     "shiki": "^1.14.1",
     "telegraf": "^4.16.3",
+    "three": "0.180.0",
     "tsm": "^2.3.0",
     "twilio": "^5.8.0",
     "typescript": "5.5.4",
@@ -73,6 +74,7 @@
   "devDependencies": {
     "@playwright/test": "^1.47.2",
     "@tailwindcss/postcss": "^4.1.17",
+    "@types/three": "0.180.0",
     "baseline-browser-mapping": "^2.9.5",
     "husky": "^9.1.7",
     "postcss": "^8.4.41",

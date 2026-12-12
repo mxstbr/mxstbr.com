@@ -1,0 +1,56 @@
+import type { Run } from './physics'
+
+// Layer low, turbulent wind with the higher hiss of the skis' edges.
+export function sound() {
+  const context = new AudioContext()
+  const data = context.createBuffer(
+    1,
+    context.sampleRate * 3,
+    context.sampleRate,
+  )
+  const samples = data.getChannelData(0)
+  for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
+  function channel(filterType: BiquadFilterType) {
+    const source = context.createBufferSource()
+    source.buffer = data
+    source.loop = true
+    const filter = context.createBiquadFilter()
+    filter.type = filterType
+    const volume = context.createGain()
+    volume.gain.value = 0
+    source.connect(filter).connect(volume).connect(context.destination)
+    source.start()
+    return (level: number, hz: number) => {
+      volume.gain.setTargetAtTime(level, context.currentTime, 0.07)
+      filter.frequency.setTargetAtTime(hz, context.currentTime, 0.08)
+    }
+  }
+  const wind = channel('lowpass'),
+    carve = channel('bandpass'),
+    thump = channel('lowpass')
+  let score = 0
+  function update(p: Run, braking: boolean) {
+    const speed = p.speed / 41
+    const edge = Math.abs(p.turn) + (braking ? 0.62 : 0)
+    wind(
+      speed * 0.55,
+      150 + speed * 440 + 45 * Math.sin(context.currentTime * 4),
+    )
+    carve(p.airborne ? 0 : speed * (0.043 + 0.13 * edge), 1500 + edge * 970)
+    thump(p.impact ** 3 * 0.82, 185)
+    if (score < p.points) {
+      const chime = context.createOscillator()
+      const env = context.createGain()
+      const now = context.currentTime
+      chime.frequency.value = 740
+      chime.frequency.setValueAtTime(1110, now + 0.075)
+      env.gain.value = 0.047
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.32)
+      chime.connect(env).connect(context.destination)
+      chime.start()
+      chime.stop(now + 0.35)
+    }
+    score = p.points
+  }
+  return { update, context }
+}
