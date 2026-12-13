@@ -103,6 +103,8 @@ const stats = {
   speed: 0,
   distance: 0,
   points: 0,
+  carvePoints: 0,
+  longestLink: 0,
   area: WILD,
   race: '',
   message: '',
@@ -171,6 +173,8 @@ export default function Skiing() {
           speed: Math.round(p.speed * 3.6),
           distance: Math.floor(p.distance),
           points: p.points,
+          carvePoints: p.carvePoints,
+          longestLink: p.longestLink,
           area: p.area,
           race: p.race
             ? p.race.hits +
@@ -644,9 +648,8 @@ export default function Skiing() {
               right for a safety grab, or on the left for a mute.
             </p>
             <p>
-              Switch edges at the gold glint to spring into the next turn. Go
-              quick in the bumps and long on groomers. Hold past it to slow
-              down.
+              Switch edges at the gold glint for a kick. Link turns for up to 4×
+              points. Go quick in bumps, long on groomers. Hold to slow down.
             </p>
             <p>
               In the air, steer to spin and use up or down to flip. Release on
@@ -670,6 +673,13 @@ export default function Skiing() {
               {hud.distance.toLocaleString()} m skied ·{' '}
               {hud.points.toLocaleString()} points · Best{' '}
               {best.toLocaleString()}
+              {hud.longestLink > 0 && (
+                <>
+                  <br />
+                  {hud.carvePoints.toLocaleString()} carve pts · Longest streak{' '}
+                  {hud.longestLink}
+                </>
+              )}
             </p>
             <button className="primary" onClick={() => change('playing')}>
               Resume <Icon name="go" />

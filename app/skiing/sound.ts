@@ -186,17 +186,21 @@ export function sound(context: AudioContext) {
     )
     // Weight leaves the old outside foot with a low, short compression
     // followed by the brighter swish of the tails across the slope.
+    const rhythm = p.rhythm
     const kick = p.snap * (1 - 0.23 * bumps)
     const phase = p.extension
     const transfer = p.releaseSide * (smooth(0.08, 0.86, phase) * 1.49 - 0.79)
     pop(
-      kick * (1 - smooth(0.23, 0.6, phase)) * 1.14,
-      275 - 150 * phase,
+      kick * (1 - smooth(0.23, 0.6, phase)) * (1.14 + 0.49 * rhythm),
+      275 - 150 * phase - 34 * rhythm,
       -0.4 * p.releaseSide,
     )
     sweep(
-      kick * (0.404 + 0.11 * cut - 0.08 * depth) * smooth(0.052, 0.283, phase),
-      (832 + 1700 * cut + 660 * ice - 419 * depth) * (0.61 + phase),
+      kick *
+        (0.404 + 0.11 * cut - 0.08 * depth + 0.094 * rhythm) *
+        smooth(0.052, 0.283, phase),
+      (832 + 1700 * cut + 660 * ice - 419 * depth) *
+        (0.61 + phase + 0.16 * rhythm * phase),
       transfer,
     )
     // A hard, narrow rasp over polished ice. Wet granular snow breaks
@@ -258,7 +262,10 @@ export function sound(context: AudioContext) {
         (0.82 - 0.28 * depth),
       185 - p.skid * 49,
     )
-    if (!cue && score < p.points) {
+    // The old edge supplies its own sound. Reserve the score chime for
+    // gate passes, landings and the mogul line.
+    const other = p.points - p.carvePoints
+    if (!cue && score < other) {
       const chime = context.createOscillator()
       const env = context.createGain()
       const now = context.currentTime
@@ -270,7 +277,7 @@ export function sound(context: AudioContext) {
       chime.start()
       chime.stop(now + 0.35)
     }
-    score = p.points
+    score = other
   }
   return {
     update,

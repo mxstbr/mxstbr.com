@@ -119,7 +119,7 @@ export function effects(
   const particles = new T.BufferGeometry()
   const capacity = powder + flakes + crystals
   const pos = new T.BufferAttribute(new Float32Array(capacity * 3), 3)
-  const info = new T.BufferAttribute(new Float32Array(capacity * 2), 2)
+  const info = new T.BufferAttribute(new Float32Array(capacity * 3), 3)
   particles.setAttribute('position', pos)
   particles.setAttribute('info', info)
   const spray = new T.Points(
@@ -133,13 +133,15 @@ export function effects(
       transparent: true,
       depthWrite: false,
       vertexShader: `
-      attribute vec2 info;
+      attribute vec3 info;
       uniform float scale;
       uniform float rush;
       uniform vec3 motion;
       varying vec2 stretch;
       varying float alpha;
+      varying float glint;
       void main(){
+        glint=info.z;
         vec4 eye=modelViewMatrix*vec4(position,1.);
         gl_Position=projectionMatrix*eye;
         // Streak away from the actual direction of travel. Leave big
@@ -156,11 +158,13 @@ export function effects(
       fragmentShader: `
       varying vec2 stretch;
       varying float alpha;
+      varying float glint;
       void main(){
         vec2 delta=gl_PointCoord-.5;
         float proj=dot(delta,vec2(stretch.y,stretch.x));
         float r=length(vec3(delta,proj*3.1));
-        gl_FragColor=vec4(.975,.992,1.,alpha*(1.-smoothstep(.02,.49,r)));
+        vec3 color=mix(vec3(.975,.992,1.),vec3(1.,.825,.46),glint);
+        gl_FragColor=vec4(color,alpha*(1.-smoothstep(.02+.16*glint,.49,r)));
       }`,
     }),
   )
@@ -174,6 +178,7 @@ export function effects(
     vy: 0,
     vd: 0,
     life: 0,
+    highlight: 0,
     size: 0,
   }))
   // Wind and starting positions are constant for the life of a world.
@@ -289,7 +294,9 @@ export function effects(
     const speed = smooth(4, 34, p.speed)
     // Throw the release off the old loaded edge, even when the new
     // turn has already changed direction.
+    const rhythm = p.rhythm
     const fan = p.snap * (1 - 0.32 * p.snow.bumps)
+    const pitch = Math.tan(p.pitch)
     const force = clamp(
       0.1 +
         p.turnLoad * 0.82 +
@@ -309,7 +316,7 @@ export function effects(
           force * (282 + depth * 525 - 123 * groomed) +
           174 * depth +
           750 * snowImpact +
-          fan * (810 - 310 * depth))
+          fan * (810 - 310 * depth + 140 * rhythm))
       while (emission >= 1) {
         emission--
         const dot = cloud[cursor++ % powder]
@@ -342,6 +349,18 @@ export function effects(
             ? Math.random() * (0.063 + 0.041 * depth) + 0.018
             : 0.17 + force * 0.18 + depth * 0.23
         dot.size *= 1 - 0.39 * ice + 0.24 * slush
+        // A few grains catch the same light as the sidewall. They leave
+        // the ski low and run down the pitch with the rider, so they stay
+        // in the spray even on a steep face.
+        dot.highlight = 0
+        if (burst && Math.random() < 0.08 + 0.17 * rhythm) {
+          const glide = p.speed * 0.48
+          dot.vx += side * glide
+          dot.vd += forward * glide
+          dot.vy = (pace + glide) * pitch + 1.8 + 5.7 * Math.random()
+          dot.size = 0.023 + 0.042 * Math.random()
+          dot.highlight = 0.72 + 0.28 * rhythm
+        }
         dot.life = 1
       }
     }
@@ -356,13 +375,14 @@ export function effects(
       dot.y += dot.vy * dt
       dot.vy -= 11.5 * dt
       pos.setXYZ(i, dot.x - p.x, dot.y - p.y, p.d - dot.d)
-      info.setXY(
+      info.setXYZ(
         i,
         dot.size * (1.6 - dot.life * 0.6),
         dot.life *
           (dot.size > 0.15
             ? 0.224 + 0.067 * p.turnLoad - 0.069 * skid - 0.046 * depth
             : 0.84),
+        dot.highlight * smooth(0.39, 0.87, dot.life),
       )
     }
     const wrap = (n: number, len: number) => n - Math.floor(n / len) * len
@@ -376,13 +396,14 @@ export function effects(
         wrap(dot.y - time * dot.vy - p.y, 17) - 7,
         6 - wrap(dot.d - p.d, 30),
       )
-      info.setXY(
+      info.setXYZ(
         active++,
         0.018 + (0.051 + 0.025 * forest) * dot.size,
         i < 385
           ? (0.22 + 0.62 * intro + 0.47 * flurry + 0.14 * p.rush) *
               (1 - smooth(0.01, 0.38, slush))
           : 0.89 * flurry,
+        0,
       )
     }
     // Sparse, windblown ice close to the lens gives open snowfields a
@@ -396,19 +417,20 @@ export function effects(
         const side = smooth(0.55, 2, Math.abs(x))
         const fade = smooth(-5, -1, z) * smooth(0, 1, 4 - Math.abs(y - 2.5))
         pos.setXYZ(active, x, y, z)
-        info.setXY(
+        info.setXYZ(
           active++,
           0.018 + 0.024 * dot.size,
           0.86 * side * fade * p.rush ** 2,
+          0,
         )
       }
     }
     particles.setDrawRange(0, active)
     pos.addUpdateRange(0, active * 3)
-    info.addUpdateRange(0, active * 2)
+    info.addUpdateRange(0, active * 3)
     pos.needsUpdate = info.needsUpdate = true
     spray.material.uniforms.scale.value = screen
-    spray.material.uniforms.motion.value.set(side, Math.tan(p.pitch), -forward)
+    spray.material.uniforms.motion.value.set(side, pitch, -forward)
     spray.material.uniforms.rush.value = 0.38 * speed + 3.55 * p.rush
   }
   return update

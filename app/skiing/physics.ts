@@ -60,6 +60,11 @@ export class Run {
   }
   distance = 0
   points = 0
+  carvePoints = 0
+  linkedTurns = 0
+  longestLink = 0
+  private transfer = 0
+  private edgeValue = 0
   gates = 0
   readonly moguls = new MogulLine()
   speed = 7
@@ -156,6 +161,10 @@ export class Run {
     if (!this.fall || this.airborne) return 0
     const t = this.fall.time / this.fall.duration
     return smooth(0.125, 0.2, t) * (1 - smooth(0.2, 0.31, t))
+  }
+
+  get rhythm() {
+    return clamp(Math.max(this.linkedTurns / 4, this.moguls.streak / 8))
   }
 
   get extension() {
@@ -393,7 +402,11 @@ export class Run {
     )
     this.turnLoad = damp(this.turnLoad, Math.abs(this.turn), 11, dt)
 
-    this.loadEdge(control, dt)
+    this.loadEdge(
+      control,
+      dt,
+      !inPipe && !this.race && bumps < 0.3 && pace >= -0.08,
+    )
     // Keep the centre of mass moving through edge changes. The critically
     // damped response gives the feet a head start, with no pendulum bounce.
     const goal = this.airborne
@@ -797,7 +810,7 @@ export class Run {
     this.snow = this.mountain.snow(this.x, this.d)
   }
 
-  private loadEdge(control: number, dt: number) {
+  private loadEdge(control: number, dt: number, freeSkiing: boolean) {
     if (this.airborne || this.fall || this.braking > 0.25) {
       this.edgeSide =
         this.edgeAngle =
@@ -806,19 +819,38 @@ export class Run {
         this.flex =
           0
       this.snap = this.rebound = this.spring = 0
+      this.transfer = this.linkedTurns = 0
       return
     }
 
     // Follow the actual arc under load. A short tap can't bend the ski,
     // and holding the traverse too long washes the pressure away.
     const side = Math.abs(control) > 0.21 ? Math.sign(control) : 0
+    this.transfer = Math.max(0, this.transfer - dt)
+    if (!freeSkiing) this.transfer = this.linkedTurns = 0
+    if (!side && !this.edgeSide && !this.transfer) this.linkedTurns = 0
     if (side !== this.edgeSide) {
       if (this.edgeSide && this.flex > 0) {
         this.spring = this.flex
         this.springTime = 0
         this.releaseSide = this.edgeSide
         this.radius = smooth(0.34, 1.05, this.edgeAngle)
+        // Releasing the key unweights the ski. Let a thumb cross centre
+        // before requiring a commitment to the opposite edge for points.
+        if (freeSkiing && this.flex >= 0.58) {
+          this.transfer = 0.36
+          // Value time under load so short and long arcs score at a similar rate.
+          this.edgeValue = 5 * Math.round(clamp(3 * this.edgeTime, 1, 4))
+        }
       }
+      if (side && this.transfer && side === -this.releaseSide) {
+        this.linkedTurns++
+        this.longestLink = Math.max(this.longestLink, this.linkedTurns)
+        const bonus = this.edgeValue * Math.min(4, this.linkedTurns)
+        this.carvePoints += bonus
+        this.points += bonus
+      } else if (side || !this.transfer) this.linkedTurns = 0
+      if (side) this.transfer = 0
       this.edgeTime = this.edgeAngle = this.edgeLoad = this.flex = 0
       this.edgeSide = side
       this.unwind = Math.max(0, -this.heading * side)

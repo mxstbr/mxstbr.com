@@ -603,6 +603,50 @@ test('both quick and long linked groomer arcs rebound at the old outside ski', (
     }
 })
 
+test('alternating clean edges earns up to four times the base points, with time to cross neutral', () => {
+  for (const rate of [120, 144, 240]) {
+    const snow = { ...world.snow(0, 0), groomed: 1, depth: 0.032 }
+    const p = new Run({
+      ...world,
+      snow: () => snow,
+      height: (_x, d) => -BASE_GRADE * d,
+      atKicker: () => false,
+    })
+    const input = controls()
+    p.speed = 34
+    const ski = (steer: number, seconds: number, pace = 0) => {
+      input.steer = steer
+      input.pace = pace
+      for (let t = 0; t < Math.round(seconds * rate); t++)
+        p.step(1 / rate, input, [])
+    }
+    ski(-1, 0.66)
+    const expected = [10, 30, 60, 100, 140]
+    for (let i = 0; i < expected.length; i++) {
+      const total = expected[i]
+      if (i % 2 === 0) ski(0, 0.25)
+      assert.ok(p.points < total)
+      ski(i % 2 ? -1 : 1, 0.66)
+      assert.equal(p.points, total)
+      assert.equal(p.carvePoints, total)
+      assert.equal(p.linkedTurns, i + 1)
+      assert.equal(p.popup, '')
+    }
+    assert.equal(p.rhythm, 1)
+    ski(0, 0.56)
+    assert.equal(p.linkedTurns, 0)
+    assert.equal(p.longestLink, 5)
+    ski(-1, 0.74) // too long since the last turn
+    ski(0, 0.09)
+    ski(-1, 2.1) // same edge, then a long skid
+    ski(1, 0.08)
+    ski(-1, 0.68)
+    ski(1, 0.36, -1) // braking into the reversal
+    assert.equal(p.points, 140)
+    assert.equal(p.linkedTurns, 0)
+  }
+})
+
 test('flat skis wander at high speed without panning the camera and steady on edge', () => {
   const p = new Run(world),
     input = { ...controls(), pace: 1 }
@@ -1109,9 +1153,14 @@ test('the timed course is optional, awards a clean finish and lets a skier exit'
     if (mode === 'race') {
       assert.match(p.popup, /Perfect \+500 · \d+\.\d{2}s/)
       assert.equal(p.points, course.gates * 100 + 500)
+      assert.equal(p.carvePoints, 0)
       assert.equal(p.gates, course.gates)
-    } else if (mode === 'bypass') assert.equal(p.points, 0)
-    else if (mode === 'straight') {
+    } else if (mode === 'bypass') {
+      // This skier follows the same line after skipping the start.
+      assert.equal(p.gates, 0)
+      assert.ok(p.carvePoints > 0)
+      assert.equal(p.points, p.carvePoints)
+    } else if (mode === 'straight') {
       assert.equal(p.points, 0)
       assert.equal(p.gates, 0)
       assert.equal(p.popup, `0/${course.gates} gates · DNF`)
@@ -1439,6 +1488,7 @@ test('a regular rhythm links the moguls, a straight run cannot', () => {
     assert.ok(moves <= 43)
     assert.equal(p.moguls.streak, power ? Math.floor(244 / BEAT) - 5 : 0)
     assert.equal(p.points, power ? 2000 : 0)
+    assert.equal(p.carvePoints, 0)
   }
 })
 
