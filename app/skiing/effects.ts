@@ -34,6 +34,7 @@ function shadow() {
 const tracks = 64
 const powder = 520
 const flakes = 1120
+const crystals = 190
 export function effects(
   scene: T.Scene,
   { height, random }: Mountain,
@@ -101,8 +102,9 @@ export function effects(
   let mark = false,
     written = 0
   const particles = new T.BufferGeometry()
-  const pos = new T.BufferAttribute(new Float32Array((powder + flakes) * 3), 3)
-  const info = new T.BufferAttribute(new Float32Array((powder + flakes) * 2), 2)
+  const capacity = powder + flakes + crystals
+  const pos = new T.BufferAttribute(new Float32Array(capacity * 3), 3)
+  const info = new T.BufferAttribute(new Float32Array(capacity * 2), 2)
   particles.setAttribute('position', pos)
   particles.setAttribute('info', info)
   const spray = new T.Points(
@@ -332,15 +334,35 @@ export function effects(
       info.setXY(
         active++,
         0.018 + (0.051 + 0.025 * forest) * dot.size,
-        i < 385 ? 0.27 + 0.57 * intro + 0.47 * forest : 0.89 * forest,
+        i < 385
+          ? 0.22 + 0.62 * intro + 0.47 * forest + 0.14 * p.rush
+          : 0.89 * forest,
       )
+    }
+    // Sparse, windblown ice close to the lens gives open snowfields a
+    // speed reference. Leave a clear corridor around the skier and line.
+    if (p.rush > 0.02) {
+      for (let i = 0; i < crystals; i++) {
+        const dot = snowfall[i]
+        const x = wrap(dot.x + time * dot.vx - p.x, 14) - 7
+        const y = wrap(dot.y - time * dot.vy - p.y, 8) - 1.5
+        const z = 5 - wrap(dot.d - p.d, 10)
+        const side = smooth(0.65, 2.2, Math.abs(x))
+        const fade = smooth(-5, -1, z) * smooth(0, 1, 4 - Math.abs(y - 2.5))
+        pos.setXYZ(active, x, y, z)
+        info.setXY(
+          active++,
+          0.014 + 0.025 * dot.size,
+          0.64 * side * fade * p.rush ** 2,
+        )
+      }
     }
     particles.setDrawRange(0, active)
     pos.addUpdateRange(0, active * 3)
     info.addUpdateRange(0, active * 2)
     pos.needsUpdate = info.needsUpdate = true
     spray.material.uniforms.scale.value = screen
-    spray.material.uniforms.rush.value = speed * 2
+    spray.material.uniforms.rush.value = 0.44 * speed + 2.48 * p.rush
   }
   return update
 }

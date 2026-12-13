@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
-import { Vector3 } from 'three'
+import { PerspectiveCamera, Vector3 } from 'three'
+import { ChaseCamera } from './camera'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { athlete } from './skier'
 import {
@@ -217,7 +218,7 @@ test('reopening a seed reproduces slopes, cliff rims and glades even after visit
   assert.deepEqual(sample(183055), a)
 })
 
-test('taps trim the line, holds carve and edge changes preserve speed across frame rates', () => {
+test('taps trim the line and linked turns scrub speed across frame rates', () => {
   for (const step of [dt, 1 / 144, 1 / 240]) {
     for (const direction of [-1, 1]) {
       const run = new Run(world)
@@ -235,12 +236,74 @@ test('taps trim the line, holds carve and edge changes preserve speed across fra
       const trim = run.x * direction
       assert.ok(trim > 0.8 && trim < 1.3)
       assert.ok(Math.abs(run.yaw) < 0.01)
-      ride(0.45, 1)
-      assert.ok(run.x * direction - trim > 3)
+      const entry = run.speed
+      assert.ok(entry > 28)
+      ride(0.55, 1)
+      assert.ok(run.x * direction - trim > 4)
       assert.ok(run.yaw * direction > 0.6)
-      ride(0.45, -1)
+      const apex = run.speed
+      assert.ok(apex < entry - 2)
+      ride(0.65, -1)
       assert.ok(run.yaw * direction < -0.1)
-      assert.ok(run.speed > 26)
+      assert.ok(run.speed > 21 && run.speed < apex - 3)
+    }
+  }
+})
+
+test('the fall line builds speed, linked turns control it, and straightening restores it', () => {
+  for (const tuck of [false, true]) {
+    const p = new Run(world)
+    const input = { ...controls(), tuck }
+    const ski = (seconds: number, steer: number) => {
+      input.steer = steer
+      for (let i = 0; i < seconds * 120; i++) p.step(dt, input, [])
+    }
+    ski(10, 0)
+    const straight = p.speed
+    assert.ok(straight > (tuck ? 43 : 37))
+    assert.ok(p.rush > 0.75)
+    for (let i = 0; i < 8; i++) ski(0.75, i % 2 ? 1 : -1)
+    assert.ok(p.speed > 15 && p.speed < straight * 0.58)
+    assert.ok(p.rush < 0.05)
+    ski(4, 0)
+    assert.ok(p.speed > straight * 0.85)
+    assert.ok(p.rush > 0.6)
+  }
+})
+
+test('the chase camera holds a level horizon and keeps the next stretch of snow in view', () => {
+  for (const aspect of [1.6, 0.45]) {
+    for (const fps of [30, 60, 144]) {
+      const p = new Run(world)
+      const camera = new PerspectiveCamera(50, aspect, 0.055, 2000)
+      const chase = new ChaseCamera(p)
+      const input = controls()
+      const steps = Math.ceil(120 / fps)
+      chase.update(camera, p, 0, 0)
+      const path = new Vector3()
+      for (let frame = 0; frame < fps * 16; frame++) {
+        const t = frame / fps
+        // A trim, a long straight, then a full traverse in both directions.
+        input.steer = 0
+        if ((t >= 2.5 && t < 2.6) || (t >= 8 && t < 10.5)) input.steer = 1
+        if (t >= 10.5 && t < 13) input.steer = -1
+        const { x: pitch, y: pan } = camera.rotation
+        const fov = camera.fov
+        for (let i = 0; i < steps; i++) p.step(1 / (fps * steps), input, [])
+        chase.update(camera, p, 1 / fps, t + 1 / fps)
+        assert.equal(camera.rotation.z, 0)
+        assert.ok(
+          Math.abs(camera.rotation.y - pan) * fps < (aspect > 1 ? 0.31 : 0.7),
+        )
+        if (t < 2) continue
+        assert.ok(Math.abs(camera.rotation.x - pitch) * fps < 0.1)
+        assert.ok(Math.abs(camera.fov - fov) * fps < 4.6)
+        if (t < 8) assert.ok(Math.abs(camera.rotation.y) < 0.012)
+        const x = 0.6 * p.speed * Math.sin(p.yaw)
+        const d = 0.6 * p.speed * Math.cos(p.yaw)
+        path.set(x, height(p.x + x, p.d + d) - p.y, -d).project(camera)
+        assert.ok(Math.abs(path.x) < 0.9 && Math.abs(path.y) < 0.9)
+      }
     }
   }
 })
@@ -501,11 +564,11 @@ test('glancing impacts slide away from contact and hand back the edges before st
 
 test('a missed rotation keeps its angle on impact and cannot score or queue another trick', () => {
   for (const trick of ['flip', 'spin'] as const) {
-    const p = new Run(world),
-      input = { ...controls(), tuck: true }
-    for (let i = 0; i < 154; i++) p.step(dt, input, [])
-    input.jump = true
-    for (let i = 0; i < 44; i++) p.step(dt, input, [])
+    // Use a constant slope to isolate the mid-rotation impact from changes
+    // to the approach speed and the landing terrain.
+    const p = new Run({ ...world, height: (_x, d) => -0.32 * d }),
+      input = { ...controls(), jump: true }
+    for (let i = 0; i < 54; i++) p.step(dt, input, [])
     input[trick] = true
     for (let i = 0; i < 120 && p.airborne; i++) p.step(dt, input, [])
     assert.ok(p.fall && p[trick] > 0.35 && p[trick] < 0.75)

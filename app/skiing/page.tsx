@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { loadGame, type Mode } from './game'
 import { regions, WILD } from './mountain'
 import { useWorlds, Worlds } from './worlds'
-import type { Controls } from './physics'
+import { MAX_SPEED, type Controls } from './physics'
 
 const icons = {
   sound: (
@@ -465,7 +465,12 @@ export default function Skiing() {
               <strong>{hud.speed}</strong> km/h
             </div>
             <div className="meter">
-              <div style={{ width: Math.min(100, hud.speed / 1.5) + '%' }} />
+              <div
+                style={{
+                  width:
+                    Math.min(100, (100 * hud.speed) / (MAX_SPEED * 3.6)) + '%',
+                }}
+              />
             </div>
             <span>
               {hud.distance < 1000
@@ -542,8 +547,9 @@ export default function Skiing() {
               360° or Flip in the air.
             </p>
             <p>
-              Drag across the snow to steer, or tap the arrows to adjust your
-              line and hold to carve. Finish rotations before landing to score.
+              Point straight downhill to build speed. Drag or hold an arrow to
+              carve and slow down. Tap to adjust your line. Finish rotations
+              before landing to score.
             </p>
             <p>
               Ski through Start to race. Pass between matching flags and cross

@@ -1,4 +1,4 @@
-import type { Run } from './physics'
+import { MAX_SPEED, type Run } from './physics'
 
 // Layer low, turbulent wind with the higher hiss of the skis' edges.
 export function sound(context: AudioContext) {
@@ -30,14 +30,14 @@ export function sound(context: AudioContext) {
     thump = channel('lowpass')
   let score = 0
   function update(p: Run) {
-    const speed = p.speed / 41
+    const speed = p.speed / MAX_SPEED
     const edge = p.turnLoad + p.braking * 0.62 + p.skid * 0.84
     wind(
-      speed * 0.55,
-      150 + speed * 440 + 45 * Math.sin(context.currentTime * 4),
+      speed * (0.49 + 0.22 * p.rush),
+      135 + speed * 390 + 330 * p.rush + 45 * Math.sin(context.currentTime * 4),
     )
     const { depth, groomed, tracked } = p.snow
-    const sliding = p.airborne ? 0 : speed
+    const sliding = p.airborne ? 0 : Math.min(1, speed * 1.22)
     const chatter = tracked * Math.sin(p.distance * 1.35) * 0.16
     carve(
       sliding *

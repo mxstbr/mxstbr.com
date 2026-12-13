@@ -1,3 +1,4 @@
+import { ChaseCamera } from './camera'
 import { sound } from './sound'
 import { FrameBudget } from './frame-budget'
 import { effects } from './effects'
@@ -34,7 +35,7 @@ export async function loadGame(
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = T.PCFSoftShadowMap
   const slope = mountain(seed)
-  const { height, trail, sunlight } = slope
+  const { sunlight } = slope
   const { warmth, side } = sunlight
   const tint = (day: number, late: number) =>
     new T.Color(day).lerp(new T.Color(late), warmth)
@@ -88,6 +89,7 @@ export async function loadGame(
   scene.add(sky.vista, skier.root)
   const programs = renderer.compileAsync(scene, camera)
   let run = new Run(slope)
+  let chase = new ChaseCamera(run)
   let audio: ReturnType<typeof sound> | undefined
   // Opening the output device can take hundreds of milliseconds. Prepare
   // a suspended context while loading. User input starts playback.
@@ -106,17 +108,10 @@ export async function loadGame(
   let mode: Mode = 'ready'
   const input = controls()
   const budget = new FrameBudget()
-  let intro = 1,
-    heading = 0,
-    pitch = 0.34,
+  let launch = 0,
     time = 0,
     previous = 0,
     frameId = 0,
-    cameraY = run.y + 2.15,
-    steep = 0,
-    bank = 0,
-    lensSpeed = run.speed,
-    low = 0,
     detail = 0
   function resize() {
     const w = canvas.clientWidth,
@@ -129,79 +124,12 @@ export async function loadGame(
   resize()
   window.addEventListener('resize', resize)
   function draw(dt: number) {
-    lensSpeed = damp(lensSpeed, run.speed, 6, dt)
-    low = damp(low, run.skid, 9, dt)
-    const speed = smooth(5, 41, lensSpeed)
     detail = damp(detail, budget.level, 1.9, dt)
-    const portrait = camera.aspect < 0.85
+    // The skier takes the first edge while the wider chase view settles.
+    const intro = 1 - smooth(0, 0.46, launch)
     skier.pose(run, time, intro)
     spray(run, dt, time, intro, canvas.height)
-    // Follow the arc of travel, leaving room for the skier to move across
-    // the frame. Orbit follows the edge faster than the horizon follows yaw.
-    const follow =
-      (portrait ? 0.75 : 0.54) + 0.19 * smooth(0.5, 1.25, Math.abs(run.yaw))
-    heading = damp(heading, run.yaw * follow, 7.5, dt)
-    bank = damp(bank, run.turn, 8, dt)
-    const orbit =
-      heading + bank * mix(-0.023, 0.148, smooth(0.36, 0.93, camera.aspect))
-    const behind = mix(
-      4.76 + 0.29 * speed - 0.34 * low + (portrait ? 0.31 : 0),
-      portrait ? 5.35 : 4.48,
-      intro,
-    )
-    const camX = -Math.sin(orbit) * behind
-    const camZ = Math.cos(orbit) * behind
-    const base = height(run.x + camX, run.d - camZ) - run.y
-    const { powder, cliffs } = trail(run.x, run.d)
-    // Look through the next second of terrain. A narrow lip should roll
-    // into view progressively, including when traversing it diagonally.
-    const dx = Math.sin(run.yaw),
-      dd = Math.cos(run.yaw)
-    let drop = 0
-    for (let distance = 8; distance <= 32; distance += 8) {
-      const ahead = height(run.x + dx * distance, run.d + dd * distance)
-      drop += smooth(0.37, 1.1, (run.y - ahead) / distance) * 0.25
-    }
-    steep = damp(steep, drop, 7, dt)
-    const rise = mix(
-      2.62 +
-        camZ * 0.25 -
-        speed * 0.23 -
-        0.61 * low -
-        0.2 * run.tuck +
-        steep * (1.1 + 2.55 * cliffs),
-      portrait ? 2.31 : 2.15,
-      intro,
-    )
-    const target = Math.max(base + mix(1.1, 0.54, intro), rise)
-    // Filter small bumps in world space. The camera floats over a lip,
-    // then settles into the landing instead of snapping to the snow.
-    const velocity = run.airborne ? run.vy : Math.tan(run.pitch) * run.speed
-    const rate = run.airborne ? 6 : 9
-    cameraY = damp(
-      cameraY,
-      run.y + target + (velocity / rate) * (1 - intro),
-      rate,
-      dt,
-    )
-    const level = mix(Math.max(base + 0.72, cameraY - run.y, 2.72), rise, intro)
-    const targetPitch =
-      Math.atan((level - 0.83 + 0.49 * low) / behind) - 0.156 + steep * 0.084
-    pitch = damp(pitch, targetPitch, 9, dt)
-    camera.fov = mix(
-      56 + speed * 16 + run.tuck * 2 + (portrait ? 8 : 0),
-      portrait ? 61 : 48,
-      intro,
-    )
-    camera.position.set(camX, level, camZ)
-    camera.rotation.set(
-      -mix(pitch, portrait ? 0.14 : 0.155, intro),
-      -heading + (portrait ? 0.018 : 0.21) * intro,
-      -bank * 0.026,
-      'YXZ',
-    )
-    camera.updateProjectionMatrix()
-    camera.updateMatrixWorld()
+    const { powder, cliffs } = chase.update(camera, run, dt, launch)
     sky.follow(
       camera,
       0.24 * Math.sin(run.d * 0.0015) + 0.2 * Math.sin(run.x * 0.002),
@@ -239,7 +167,7 @@ export async function loadGame(
     time += dt
     if (mode === 'playing') {
       if (!run.fall && !run.airborne && budget.sample(dt)) resize()
-      intro = damp(intro, 0, 3.65, dt)
+      launch += dt
       // Consume the whole display frame to avoid duplicate poses on high
       // refresh displays. Keep individual contact steps below 1/120 s.
       const steps = Math.ceil(dt * 120)
@@ -271,14 +199,8 @@ export async function loadGame(
       Object.assign(input, controls())
       if (mode === 'ready' || reset) {
         run = new Run(slope)
-        cameraY = run.y + 2.15
-        steep = 0
-        lensSpeed = run.speed
-        low = 0
-        bank = 0
-        heading = 0
-        pitch = 0.34
-        intro = 1
+        chase = new ChaseCamera(run)
+        launch = 0
       }
     },
 

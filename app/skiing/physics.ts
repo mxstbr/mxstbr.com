@@ -9,6 +9,9 @@ import {
   PARK,
 } from './mountain'
 
+export const MAX_YAW = 1.06
+export const MAX_SPEED = 48
+
 export const controls = () => ({
   steer: 0,
   tap: 0,
@@ -41,6 +44,8 @@ export class Run {
   braking = 0
   compression = 0
   turnLoad = 0
+  private edge = 0
+  rush = 0
   lean = 0
   release = 0
   slip = 0
@@ -156,7 +161,8 @@ export class Run {
     this.jumpTimer -= dt
     // Pressure rolls the skis onto their edges immediately. Momentum changes
     // along an arc. A quick tap trims the line, a long press traverses.
-    const speed = clamp(this.speed / 35)
+    const speed = clamp(this.speed / 40)
+    const fast = smooth(24, 44, this.speed)
     this.braking = damp(this.braking, input.brake ? steering : 0, 10, dt)
     this.tuck = damp(
       this.tuck,
@@ -166,27 +172,28 @@ export class Run {
     )
     const reversing = control * this.yaw < 0
     const grip =
-      2.25 -
-      speed * 0.52 +
+      1.81 -
+      speed ** 2 * 0.67 +
       this.braking * 0.46 -
       0.075 * this.tuck +
       0.12 * groomed -
-      0.16 * depth
-    const arc = reversing
-      ? 1 + 0.65 * smooth(0, 0.55, Math.abs(this.yaw))
-      : 1 - (this.yaw / 1.29) ** 2
-    const centre = clamp(this.yaw * 5, -2.32, 2.32)
+      0.12 * depth
+    // Open the radius at speed. Coming off an edge should describe a
+    // second arc, including when swapping straight from left to right.
+    const arc = reversing ? 1 : 1 - (this.yaw / MAX_YAW) ** 2
+    const releaseRate = 1.68 - 0.42 * speed
+    const centre = clamp(this.yaw * 4.8, -releaseRate, releaseRate)
     const targetRate = control * grip * arc - (1 - Math.abs(control)) * centre
     const rate = this.airborne ? 0.22 * control : targetRate
     this.yawRate = damp(
       this.yawRate,
       rate + deflect,
-      this.airborne ? 14 : reversing ? 18 : 15.5,
+      this.airborne ? 14 : 15.5,
       dt,
     )
-    this.yaw = clamp(this.yaw + dt * this.yawRate, -1.29, 1.29)
+    this.yaw = clamp(this.yaw + dt * this.yawRate, -MAX_YAW, MAX_YAW)
     const pressure = clamp(
-      control * 0.38 +
+      control * 0.44 +
         this.yawRate * (0.22 + 0.104 * Math.abs(control)) +
         this.yaw * 0.12,
       -1,
@@ -241,19 +248,24 @@ export class Run {
     const rawGrade = (ground - ahead) / 0.85
     const grade = clamp(rawGrade, -0.48, 1)
     if (!this.airborne) {
-      const gravity = 3.45 + grade * 11.5 + this.tuck * 3.2
+      // Sustained pressure cuts into the snow. A short correction barely
+      // scrubs speed, while linked turns keep shedding it between edges.
+      const load = 0.6 * Math.abs(control) + 0.4 * this.turnLoad
+      this.edge = damp(this.edge, load, load > this.edge ? 7 : 3.8, dt)
+      const gravity =
+        6.15 * forward + grade * 14.5 + this.tuck * (2 - 1.72 * this.edge)
       const drag =
-        this.speed ** 2 *
-        (0.00786 - 0.002 * this.tuck - 0.00075 * groomed + 0.0035 * depth)
+        0.00555 - 0.001 * this.tuck - 0.00065 * groomed + 0.004 * depth
       const scrub =
-        (0.87 + 1.25 * speed + 0.64 * depth - 0.23 * groomed) *
-          this.turnLoad ** 2 +
-        1.65 * side ** 2 +
-        this.braking * 24
+        (0.022 + 0.018 * fast + 0.004 * depth - 0.002 * groomed) *
+          this.edge ** 2 +
+        0.016 * side ** 2
+      const acceleration =
+        gravity - (drag + scrub) * this.speed ** 2 - this.braking * 26
       this.speed = clamp(
-        this.speed + (gravity - drag - scrub) * dt * (0.5 + 0.5 * steering),
+        this.speed + acceleration * dt * (0.5 + 0.5 * steering),
         4,
-        42,
+        MAX_SPEED,
       )
       // Legs absorb small changes in pitch. A ledge releases the skis
       // with the velocity from the approach, before the steep face.
@@ -290,6 +302,7 @@ export class Run {
           this.floorSpeed = damp(this.floorSpeed, -grade * this.speed, 17, dt)
       }
     }
+    this.rush = damp(this.rush, fast * (1 - 0.84 * this.edge ** 2), 5, dt)
     this.queuedTime -= dt
     if (this.queuedTime <= 0) this.queued = ''
     if (!this.fall && (input.spin || input.flip)) {
