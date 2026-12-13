@@ -105,6 +105,10 @@ export class Run {
   roll = 0
   tuck = 0
   airborne = false
+  // Optional excursions affect the next takeoff only. The landing keeps
+  // its launch gravity even if the encounter ends during a long flight.
+  moon = false
+  trampoline = false
   airTime = 0
   hang = 0
   fall?: {
@@ -509,7 +513,9 @@ export class Run {
       const lip = this.nextLip(dt, side, forward)
       // A jump pressed on the transition loads the skis until the rim.
       // Jumping from an earlier, shallower tangent would hit the wall again.
-      const pop = input.jump && !fall && this.jumpTimer <= 0
+      const bounce = this.trampoline && !fall
+      this.trampoline = false
+      const pop = bounce || (input.jump && !fall && this.jumpTimer <= 0)
       if (pop && !lip && this.nextLip(0.24, side, forward)) this.popTimer = 0.27
       const loaded = this.popTimer > 0
       if (loaded) this.popTimer -= dt
@@ -560,6 +566,10 @@ export class Run {
           }
         } else {
           this.vy = this.floorSpeed + (manual ? 6.9 : kicker ? 3.4 : 0)
+        }
+        if (!lip?.wall) {
+          if (bounce) this.vy = Math.max(this.vy, this.floorSpeed + 13.4)
+          if (this.moon && (manual || pop)) this.airGravity *= 0.48
         }
         this.airTime = 0
         this.jumpTimer = 0.38

@@ -36,7 +36,11 @@ const tracks = 64
 const powder = 520
 const flakes = 1120
 const crystals = 384
-export function effects(scene: T.Scene, mountain: Mountain, grain: T.Texture) {
+export function effects(
+  scene: T.Object3D,
+  mountain: Mountain,
+  grain: T.Texture,
+) {
   const { height, random } = mountain
   const wake = powderWake(scene, grain, mountain)
   const contact = shadow()

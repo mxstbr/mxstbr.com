@@ -23,6 +23,8 @@ const atmosphere = `
   float turbulence(vec2 uv) {
     return .51*n(uv)+.26*n(uv*2.07)+.13*n(uv*4.03)+.07*n(uv*8.2)+.03*n(uv*16.1);
   }
+  uniform float night;
+  uniform float curtains;
   uniform float warmth;
   uniform float side;
   uniform float squall;
@@ -42,6 +44,7 @@ function range(
   squall: { value: number },
   climate: { value: T.Vector3 },
   sun: T.Vector3,
+  night: { value: number },
 ) {
   const nx = layer ? 280 : 480,
     nz = layer ? 64 : 105
@@ -85,6 +88,7 @@ function range(
     uniforms: {
       grain: { value: grain },
       layer: { value: layer },
+      night,
       squall,
       climate,
       sunDirection: { value: sun },
@@ -140,7 +144,8 @@ function range(
           float haze=clamp(.29+.27*layer+.58*(1.-smoothstep(-152.,-5.,p.y)),.1,.99);
           col=mix(col,mix(canopy,mistColor(),haze),climate.x);
         }
-        gl_FragColor=vec4(col,1.);
+        vec3 moonlit=col*vec3(.256,.347,.574)+vec3(.016,.027,.076);
+        gl_FragColor=vec4(mix(col,moonlit,night),1.);
       }`,
   })
   const mesh = new T.Mesh(geo, material)
@@ -155,11 +160,15 @@ function range(
 export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
   const vista = new T.Group()
   const squall = { value: 0 }
+  const night = { value: 0 }
+  const curtains = { value: 0 }
   const climate = { value: new T.Vector3() }
   const material = new T.ShaderMaterial({
     uniforms: {
       grain: { value: grain },
       time: { value: 0 },
+      night,
+      curtains,
       sunDirection: { value: sun },
       squall,
       climate,
@@ -179,6 +188,31 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
       `
       uniform float time;
       varying vec3 ray;
+      vec3 borealis(vec3 v) {
+        float x=atan(v.x,-v.z);
+        float h=v.y;
+        vec3 sky=mix(vec3(.149,.259,.408),vec3(.015,.033,.123),smoothstep(-.13,.291,h));
+        vec2 coord=vec2(x,asin(h))*143.;
+        vec2 cell=floor(coord);
+        float seed=n(cell+.5);
+        vec2 center=.26+.48*vec2(n(cell+3.5),n(cell+7.5));
+        float spark=1.-smoothstep(.042,.226,length(fract(coord)-center));
+        sky+=step(.945,seed)*spark*(.69+.29*sin(2.*time+29.*seed));
+        if (curtains>0.){
+          for(int i=0; i<3;i++){
+            float u=float(i);
+            float phi=x+u*4.2+.031*time+.12*h;
+            float a=phi+.094*sin(7.*phi+u+.17*time);
+            float spine=.086+.066*u+.051*sin(4.9*a)+.034*cos(12.*phi+.39*time);
+            float rise=h-spine;
+            float band=smoothstep(-.041,.019,rise)*exp(-max(0.,rise)*(10.-2.*u));
+            float rays=.24+.55*n(vec2(a*39.,time*.56+u*13.))+.233*n(vec2(a*286.,time*.37));
+            vec3 color=mix(vec3(.119,.897,.598),vec3(.482,.214,.922),smoothstep(.001,.19,rise));
+            sky+=color*band*rays*curtains*(.58+.38*sin(phi*4.+u+time*.41));
+          }
+        }
+        return sky;
+      }
       void main(){
         vec3 v=normalize(ray);
         vec3 blue=mix(vec3(.94,.94,.92),vec3(.15,.56,.884),smoothstep(-.12,.23,v.y));
@@ -195,7 +229,9 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
         sky=mix(sky,vec3(1.,.998,.95),1.-smoothstep(.029,.033,r));
         vec3 overcast=mix(mistColor(),vec3(.50,.63,.78)+.23*cloud,smoothstep(.01,.26,v.y));
         sky=mix(sky,overcast+.084*exp(-r*5.),squall);
-        gl_FragColor=vec4(mix(mistColor(),sky,smoothstep(-.22,.045,v.y)),1.);
+        sky=mix(mistColor(),sky,smoothstep(-.22,.045,v.y));
+        if(night>0.)sky=mix(sky,borealis(v),night);
+        gl_FragColor=vec4(sky,1.);
       }`,
   })
   const sky = new T.Mesh(new T.SphereGeometry(1600, 48, 32), material)
@@ -204,8 +240,8 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
   vista.renderOrder = 2
   const ridges = new T.Group()
   ridges.renderOrder = 1
-  const front = range(0, grain, mountain, squall, climate, sun)
-  const back = range(1, grain, mountain, squall, climate, sun)
+  const front = range(0, grain, mountain, squall, climate, sun, night)
+  const back = range(1, grain, mountain, squall, climate, sun, night)
   ridges.add(front.mesh, back.mesh)
   vista.add(sky, ridges)
   function follow(camera: T.PerspectiveCamera, yaw: number) {
@@ -219,7 +255,15 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
     front.frame(center, half)
     back.frame(center, half)
   }
-  return { vista, follow, squall, climate, time: material.uniforms.time }
+  return {
+    vista,
+    follow,
+    squall,
+    climate,
+    night,
+    curtains,
+    time: material.uniforms.time,
+  }
 }
 
 // One material covers all the snow. The lateral coordinate follows the

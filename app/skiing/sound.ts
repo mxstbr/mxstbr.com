@@ -50,6 +50,8 @@ export function sound(context: AudioContext) {
   const samples = data.getChannelData(0)
   for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
   // Read different sections of the loop to keep the layers uncorrelated.
+  const bed = context.createGain()
+  bed.connect(context.destination)
   let offset = 0
   function channel(
     filterType: BiquadFilterType,
@@ -67,8 +69,8 @@ export function sound(context: AudioContext) {
     volume.gain.value = 0
     const stereo = spatial ? context.createStereoPanner() : undefined
     source.connect(filter).connect(volume)
-    if (stereo) volume.connect(stereo).connect(context.destination)
-    else volume.connect(context.destination)
+    if (stereo) volume.connect(stereo).connect(bed)
+    else volume.connect(bed)
     source.start(0, offset % buffer.duration)
     offset += 0.317
     return (level: number, hz: number, pan = 0, rate = 1) => {
@@ -99,7 +101,7 @@ export function sound(context: AudioContext) {
     sweep = channel('bandpass', true, 1.21),
     pop = channel('lowpass', true, -0.72)
   let score = 0
-  function update(p: Run, near: Prop[]) {
+  function update(p: Run, near: Prop[], cue = false) {
     const speed = p.speed / MAX_SPEED
     const { ice, slush, wind: ridge, bumps, hump } = p.snow
     const gust = ridge * (0.71 + 0.29 * Math.sin(p.d * 0.081 + 0.023 * p.x))
@@ -256,7 +258,7 @@ export function sound(context: AudioContext) {
         (0.82 - 0.28 * depth),
       185 - p.skid * 49,
     )
-    if (score < p.points) {
+    if (!cue && score < p.points) {
       const chime = context.createOscillator()
       const env = context.createGain()
       const now = context.currentTime
@@ -270,5 +272,11 @@ export function sound(context: AudioContext) {
     }
     score = p.points
   }
-  return { update, context }
+  return {
+    update,
+    context,
+    rest(quiet: boolean) {
+      bed.gain.setTargetAtTime(quiet ? 0 : 1, context.currentTime, 0.068)
+    },
+  }
 }

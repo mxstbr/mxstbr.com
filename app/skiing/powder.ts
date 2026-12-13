@@ -7,7 +7,7 @@ const capacity = 96
 // Larger clouds stay attached to the snow they came from as the skis
 // cross underneath the skier. The separate ice grains travel further.
 export function powderWake(
-  scene: T.Scene,
+  scene: T.Object3D,
   grain: T.Texture,
   { random, sunlight }: Mountain,
 ) {

@@ -7,6 +7,7 @@ import {
   TILE,
   type Prop,
 } from './mountain'
+import type { Encounter } from './excursion'
 import { snowMaterial } from './sky'
 
 import { buildSurface, type TileJob, type Surface } from './surface'
@@ -38,7 +39,7 @@ function tile(data: Surface, material: T.Material) {
 }
 
 export function createTerrain(
-  scene: T.Scene,
+  scene: T.Object3D,
   models: T.Group,
   grain: T.Texture,
   mountain: Mountain,
@@ -229,6 +230,7 @@ export function createTerrain(
     batch.setMatrixAt(batch.count++, matrix.matrix)
   }
 
+  let lastEvent: Encounter | undefined
   let oldX = Infinity,
     oldD = Infinity
   const pending: (TileJob & { priority: number })[] = []
@@ -284,6 +286,7 @@ export function createTerrain(
     camera: T.PerspectiveCamera,
     far: number,
     detail: number,
+    event?: Encounter,
   ) {
     const tx = Math.floor(x / TILE),
       td = Math.floor(d / TILE)
@@ -298,7 +301,8 @@ export function createTerrain(
       ),
     )
     const radius = far + 8
-    if (tx !== oldX || td !== oldD) {
+    if (tx !== oldX || td !== oldD || event !== lastEvent) {
+      lastEvent = event
       oldX = tx
       oldD = td
       near.length = 0
@@ -332,7 +336,10 @@ export function createTerrain(
               pending.push({ tx: a, td: b, seed, priority: distance - j * 1.8 })
             }
           }
-          if (close) near.push(...tiles.get(key)!.props)
+          if (close)
+            for (const p of tiles.get(key)!.props) {
+              if (!event?.clears(p)) near.push(p)
+            }
         }
       tiles.forEach((item, key) => {
         if (!wanted.has(key)) {
@@ -359,7 +366,12 @@ export function createTerrain(
         const dx = p.x - x,
           dd = p.d - d
         const distance = dx * dx + dd * dd
-        if (distance > radius * radius || p.model === 'Tower') continue
+        if (
+          distance > radius * radius ||
+          p.model === 'Tower' ||
+          event?.clears(p)
+        )
+          continue
         const tree = isTree(p.model)
         const rock =
           p.model === 'Granite' || p.model === 'Buttress' || p.model === 'Serac'

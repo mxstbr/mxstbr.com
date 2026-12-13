@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { isStamp, type Stamp } from './discoveries'
 import { readDrop, type DropIn } from './physics'
 import { CLASSIC, openingRegion, regions } from './mountain'
 
@@ -38,6 +39,7 @@ function fresh(history: Visit[]) {
 export function useWorlds() {
   const [history, setHistory] = useState<Visit[]>([])
   const [start, setStart] = useState<DropIn>()
+  const [postcard, setPostcard] = useState<Stamp>()
   const [saved, setSaved] = useState(true)
   const loaded = useRef(false)
 
@@ -57,8 +59,9 @@ export function useWorlds() {
     if (saved) for (const item of read()) visits.set(item.seed, item)
     return Array.from(visits.values()).sort((a, b) => b.visited - a.visited)
   }
-  function visit(seed?: number, spot?: DropIn) {
+  function visit(seed?: number, spot?: DropIn, first?: Stamp) {
     setStart(spot)
+    setPostcard(first)
     const items = mergedHistory()
     const next = seed && valid(seed) ? seed : fresh(items)
     const favorite = items.find((v) => v.seed === next)?.favorite ?? false
@@ -84,18 +87,29 @@ export function useWorlds() {
     loaded.current = true
     const url = new URL(location.href)
     const target = Number(url.searchParams.get('seed'))
+    const first = url.searchParams.get('postcard')
     visit(
       target,
       valid(target) ? readDrop(url.searchParams.get('at')) : undefined,
+      isStamp(first) ? first : undefined,
     )
     // A shared link selects a world once. Reloading still starts a fresh mountain.
-    if (url.searchParams.has('seed')) {
+    if (url.searchParams.has('seed') || first) {
       url.searchParams.delete('seed')
       url.searchParams.delete('at')
+      url.searchParams.delete('postcard')
       window.history.replaceState(window.history.state, '', url)
     }
   }, [])
-  return { history, seed: history[0]?.seed, star, visit, saved, start }
+  return {
+    history,
+    seed: history[0]?.seed,
+    star,
+    visit,
+    saved,
+    start,
+    postcard,
+  }
 }
 
 export function Worlds({

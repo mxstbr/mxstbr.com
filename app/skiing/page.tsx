@@ -6,8 +6,16 @@ import { regions, openingRegion, WILD, mountain } from './mountain'
 import { useWorlds, Worlds } from './worlds'
 import { MAX_SPEED } from './physics'
 import { Swipes } from './swipes'
+import { Invitation, notice, Passport, StopMenu, usePassport } from './passport'
+import { isStop, stamps } from './discoveries'
+import './discoveries.css'
 
 const icons = {
+  book: (
+    <>
+      <path d="M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 14h8M8 13l3-6 2 3 1-1 2 4Z" />
+    </>
+  ),
   sound: (
     <>
       <path d="M11 4 5.5 9H2v6h3.5l5.5 5z" />
@@ -88,6 +96,7 @@ const commands = [
   ['Hold to spin', 'Z'],
   ['Hold to backflip', 'X'],
   ['Safety / mute grab', 'G', 'F'],
+  ['Stop at a discovery', 'E'],
   ['Pause', 'Esc', 'P'],
 ]
 const stats = {
@@ -101,6 +110,7 @@ const stats = {
   linedUp: false,
   rhythm: 0,
   switched: false,
+  encounter: undefined as ReturnType<typeof notice>,
 }
 type Game = NonNullable<Awaited<ReturnType<typeof loadGame>>>
 
@@ -110,7 +120,9 @@ export default function Skiing() {
   const swipes = useRef(new Swipes())
   const guides = useRef<HTMLDivElement>(null)
   const worlds = useWorlds()
-  const { seed, start } = worlds
+  const { seed, start, postcard } = worlds
+  const album = usePassport()
+  const [passport, setPassport] = useState(false)
   const startArea = useMemo(
     () =>
       seed
@@ -151,7 +163,7 @@ export default function Skiing() {
     loadGame(
       canvas.current!,
       seed,
-      (p) => {
+      (p, e) => {
         const t = performance.now()
         if (t - last < (p.airborne ? 24 : 65)) return
         last = t
@@ -170,6 +182,7 @@ export default function Skiing() {
           air: p.airborne,
           rhythm: p.moguls.streak,
           switched: p.rotation.switched,
+          encounter: e?.stop && (p.fall || p.race) ? undefined : notice(e),
           linedUp: p.airborne && p.rotation.ready && !p.crash,
           message:
             p.crash > 0
@@ -184,6 +197,8 @@ export default function Skiing() {
       controller.signal,
       prepareAudio,
       start,
+      postcard,
+      album.collect,
     )
       .then((instance) => {
         if (!instance) return
@@ -206,7 +221,7 @@ export default function Skiing() {
       game.current?.dispose()
       game.current = null
     }
-  }, [seed, start])
+  }, [seed, start, postcard])
 
   useEffect(() => {
     if (hud.points > best) {
@@ -217,22 +232,39 @@ export default function Skiing() {
     }
   }, [hud.points, best])
   useEffect(() => {
-    if (library || help || mode === 'paused') dialog.current?.showModal()
+    if (library || help || passport || mode === 'paused')
+      dialog.current?.showModal()
     else dialog.current?.close()
-  }, [help, mode, library])
+  }, [help, mode, library, passport])
 
   function change(next: Mode, reset = false) {
     if (!game.current) return
+    if (!game.current.mode(next, reset)) return
+    if (next === 'playing' && mode === 'visiting')
+      setHud((current) => ({ ...current, encounter: undefined }))
     setHelp(false)
     swipes.current = new Swipes()
     guides.current?.removeAttribute('style')
-    game.current.mode(next, reset)
     game.current.audio(!muted)
     setMode(next)
     canvas.current?.focus({ preventScroll: true })
   }
+  function selectWorld(
+    next?: number,
+    spot?: { x: number; d: number },
+    first?: typeof postcard,
+  ) {
+    setLibrary(false)
+    setPassport(false)
+    if (next === seed && !spot && !start && !postcard) return
+    setMode('ready')
+    setStatus('loading')
+    setHud(stats)
+    worlds.visit(next, spot, first)
+  }
   function close() {
-    if (library) setLibrary(false)
+    if (passport) setPassport(false)
+    else if (library) setLibrary(false)
     else if (help) setHelp(false)
     else change('playing')
   }
@@ -253,6 +285,7 @@ export default function Skiing() {
         event.ctrlKey ||
         event.altKey ||
         help ||
+        passport ||
         library
       )
         return
@@ -264,6 +297,13 @@ export default function Skiing() {
         mode !== 'playing'
       )
         return
+      if (k === 'KeyE' && (mode === 'playing' || mode === 'visiting')) {
+        if (down && !event.repeat) {
+          event.preventDefault()
+          change(mode === 'playing' ? 'visiting' : 'playing')
+        }
+        return
+      }
       if (k === 'KeyP' || k === 'Escape') {
         if (mode !== 'ready' && down && !event.repeat) {
           event.preventDefault()
@@ -271,6 +311,7 @@ export default function Skiing() {
         }
         return
       }
+      if (mode === 'visiting') return
       if (mode !== 'playing') {
         if (down && (k === 'Space' || k === 'Enter') && !event.repeat) {
           event.preventDefault()
@@ -331,7 +372,7 @@ export default function Skiing() {
       window.removeEventListener('keydown', key)
       window.removeEventListener('keyup', key)
     }
-  }, [mode, help, muted, library])
+  }, [mode, help, muted, library, passport])
 
   function release(e: PointerEvent<HTMLCanvasElement>) {
     if (!game.current) return
@@ -344,6 +385,14 @@ export default function Skiing() {
   }
 
   const ready = mode === 'ready'
+  const title = passport
+    ? 'Ski passport'
+    : library
+      ? 'World history'
+      : help
+        ? 'Controls'
+        : 'Paused'
+  const place = mode === 'visiting' ? game.current?.stop : undefined
   return (
     <main className={'ski ' + mode}>
       <canvas
@@ -376,6 +425,17 @@ export default function Skiing() {
       />
       <div className="shade" />
       <div className="tools">
+        {ready && (
+          <button
+            className="passport-button"
+            aria-label="Ski passport"
+            title="Ski passport"
+            onClick={() => setPassport(true)}
+          >
+            <Icon name="book" />
+            <span>Passport</span>
+          </button>
+        )}
         <button
           aria-label={muted ? 'Turn sound on' : 'Mute sound'}
           onClick={toggleSound}
@@ -394,7 +454,7 @@ export default function Skiing() {
             <Icon name={fullscreen ? 'exit' : 'screen'} />
           </button>
         )}
-        {!ready && (
+        {mode === 'playing' && (
           <button aria-label="Pause" onClick={() => change('paused')}>
             <Icon name="pause" />
           </button>
@@ -406,7 +466,7 @@ export default function Skiing() {
             <svg viewBox="0 0 44 22" aria-hidden="true" fill="currentColor">
               <path d="M0 22 14 3l4 6-4 6-1-3-6 10zm12 0L27 0l17 22H31l-4-7-2 3-2-3-5 7z" />
             </svg>
-            Endless skiing
+            {postcard ? 'Next up · ' + stamps[postcard].name : 'Endless skiing'}
           </div>
           <Logo />
           <div className="actions">
@@ -452,8 +512,21 @@ export default function Skiing() {
             {best > 0 && <span>Best {best.toLocaleString()}</span>}
           </footer>
         </section>
+      ) : mode === 'visiting' && place && isStop(place) ? (
+        <StopMenu
+          id={place}
+          pick={(index) => game.current?.order(index)}
+          leave={() => change('playing')}
+        />
       ) : (
         <>
+          {hud.encounter && (
+            <Invitation
+              key={hud.encounter.id}
+              item={hud.encounter}
+              enter={() => change('visiting')}
+            />
+          )}
           <div className="score">
             <Location area={!hud.distance ? startArea : hud.area} />
             <strong>{hud.points.toLocaleString()}</strong> pts
@@ -521,25 +594,31 @@ export default function Skiing() {
           e.preventDefault()
           close()
         }}
-        className={library ? 'library' : ''}
-        aria-label={library ? 'World history' : help ? 'Controls' : 'Paused'}
+        className={
+          passport
+            ? 'library passport'
+            : library
+              ? 'library'
+              : help
+                ? 'control-list'
+                : ''
+        }
+        aria-label={title}
       >
         <button className="close" aria-label="Close" onClick={close}>
           <Icon name="close" />
         </button>
-        <h2>{library ? 'World history' : help ? 'Controls' : 'Paused'}</h2>
-        {library ? (
+        <h2>{title}</h2>
+        {passport ? (
+          <Passport
+            album={album}
+            revisit={({ seed, x, d, id }) => selectWorld(seed, { x, d }, id)}
+          />
+        ) : library ? (
           <Worlds
             worlds={worlds}
             spot={mode === 'paused' ? game.current?.spot : start}
-            onLoad={(next) => {
-              setLibrary(false)
-              if (next === seed && !start) return
-              setMode('ready')
-              setStatus('loading')
-              setHud(stats)
-              worlds.visit(next)
-            }}
+            onLoad={selectWorld}
           />
         ) : help ? (
           <>
@@ -565,19 +644,21 @@ export default function Skiing() {
               right for a safety grab, or on the left for a mute.
             </p>
             <p>
-              Watch for a gold glint along your skis. Switch edges to spring
-              into the next turn. Try quick changes in the moguls and long arcs
-              on groomers. Hold past the glint to slow down.
+              Switch edges at the gold glint to spring into the next turn. Go
+              quick in the bumps and long on groomers. Hold past it to slow
+              down.
             </p>
             <p>
-              In the air, steer to spin. Up pitches you forward and down pitches
-              you back. Release on green. A 180 lands switch. Another 180 turns
-              you forward again.
+              In the air, steer to spin and use up or down to flip. Release on
+              green. Land a 180 to ski switch. Another 180 turns you forward.
             </p>
             <p>
-              Release your turn at the pipe lip to come back in. In moguls, link
-              eight short turns for a bonus. To race, cross Start and pass
-              between every pair of flags.
+              Ease off at the pipe lip to drop back in. Link eight bumps for a
+              bonus. Cross Start and pass between the flags to race.
+            </p>
+            <p>
+              Tap Stop or press E for a break. Revisit discoveries in your ski
+              passport.
             </p>
             <button className="primary" onClick={close}>
               Got it
@@ -601,6 +682,9 @@ export default function Skiing() {
             </button>
             <button className="secondary" onClick={() => setLibrary(true)}>
               World history · #{seed}
+            </button>
+            <button className="secondary" onClick={() => setPassport(true)}>
+              Ski passport · {album.count}/24
             </button>
             <button className="secondary" onClick={() => setHelp(true)}>
               Controls
