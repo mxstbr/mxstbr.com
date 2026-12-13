@@ -111,3 +111,25 @@ test.describe('two-thumb skiing', () => {
     await expect(guide).toContainText('Spin')
   })
 })
+
+test('a shared drop-in loads on the selected line and restarts there', async ({
+  page,
+}) => {
+  await page.goto('/skiing?seed=7043&at=0,3320')
+  const start = page.getByRole('button', { name: 'Drop in' })
+  await expect(start).toBeEnabled({ timeout: 30000 })
+  await expect(page.locator('.intro footer .location')).toHaveText(
+    'Glacier Park',
+  )
+  expect(new URL(page.url()).searchParams.has('at')).toBe(false)
+  await start.click()
+  const pause = page.getByRole('button', { name: 'Pause' })
+  await pause.click()
+  await page.getByRole('button', { name: 'World history · #7043' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Copy link to this spot' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Close' }).click()
+  await page.getByRole('button', { name: 'Restart' }).click()
+  await expect(page.locator('.score .location')).toHaveText('Glacier Park')
+})

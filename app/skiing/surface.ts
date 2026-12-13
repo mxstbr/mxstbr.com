@@ -10,6 +10,28 @@ import {
 } from './mountain'
 
 const side = TILE + 1
+// Spend columns where the surface bends. The last half metre of a
+// competition wall rises over two metres. A 1 m grid clips both boots.
+const transition = [
+  0,
+  1,
+  2.5,
+  4,
+  5.5,
+  6.93,
+  8.2,
+  9.25,
+  10,
+  10.56,
+  10.85,
+  10.98,
+  PIPE_LIP,
+  11.13,
+  12.55,
+  14,
+  15.5,
+  17,
+]
 export type TileJob = { tx: number; td: number; seed: number }
 export type Surface = ReturnType<typeof buildSurface>
 
@@ -71,7 +93,12 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
   const { height, snow, trail, steepRow } = mountain
   const props = mountain.scatter(tx, td)
   // Resolve the near-vertical faces more finely in the downhill direction.
-  const resolution = steepRow(d) && d % 160 >= 32 && d % 160 < 128 ? 3 : 1
+  const training =
+    trail(Math.round((x + 16) / 96) * 96, d + 16).bumps > 0 &&
+    tx % 3 !== 1 &&
+    tx % 3 !== -2
+  const resolution =
+    steepRow(d) && d % 160 >= 32 && d % 160 < 128 ? 3 : training ? 2 : 1
   const rows = TILE * resolution + 1
   const count = rows * side
   const pos = new Float32Array(count * 3),
@@ -82,11 +109,19 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
     color = new Float32Array(count * 3)
   const indices = new Uint16Array((rows - 1) * TILE * 6)
   const values = new Float64Array((rows + 2) * (side + 2))
+  const wallSide = tx % 12 === 0 ? 1 : (tx + 1) % 12 === 0 ? -1 : 0
+  const columns = wallSide ? new Float32Array(values.length) : undefined
   let offset = 0
-  for (let j = -1; j <= rows; j++)
+  for (let j = -1; j <= rows; j++) {
+    const D = d + j / resolution
+    const weight = wallSide
+      ? smooth(0.64, 0.96, trail(wallSide === 1 ? x : x + TILE, D).pipe)
+      : 0
     for (let i = -1; i <= side; i++) {
-      const X = x + i,
-        D = d + j / resolution
+      const gap = wallSide === 1 ? i : TILE - i
+      const local = i + wallSide * weight * ((transition[gap] ?? gap) - gap)
+      if (columns) columns[offset] = local
+      const X = x + local
       const surface = trail(X, D)
       values[offset++] = height(X, D, surface)
       if (i < 0 || i >= side || j < 0 || j >= rows) continue
@@ -107,6 +142,7 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
       // Fade out the rim attribute well before crossing that seam.
       snowpack[s + 3] = Math.abs(pack.across) < PIPE_LIP + 4 ? pack.pipe : 0
     }
+  }
   offset = 0
   let min = Infinity,
     max = -Infinity
@@ -115,21 +151,30 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
       const k = (j + 1) * (side + 2) + i + 1
       const a = i + j * side,
         b = a + side
-      const dx = (values[k + 1] - values[k - 1]) / 2
+      const local = columns ? columns[k] : i
+      const dx =
+        (values[k + 1] - values[k - 1]) /
+        (columns ? columns[k + 1] - columns[k - 1] : 2)
       const dz =
-        (values[k + side + 2] - values[k - side - 2]) * 0.5 * resolution
+        (values[k + side + 2] -
+          values[k - side - 2] -
+          (columns
+            ? dx * (columns[k + side + 2] - columns[k - side - 2])
+            : 0)) *
+        0.5 *
+        resolution
       const l = Math.sqrt(dx * dx + 1 + dz * dz)
       const v = j / resolution
       const h = values[k] + d * SLOPE
       min = Math.min(min, h)
       max = Math.max(max, h)
-      pos[a * 3] = i
+      pos[a * 3] = local
       pos[a * 3 + 1] = h
       pos[a * 3 + 2] = -v
       norm[a * 3] = -dx / l
       norm[a * 3 + 1] = 1 / l
       norm[a * 3 + 2] = dz / l
-      uv[a * 2] = (x % 4096) + i
+      uv[a * 2] = (x % 4096) + local
       uv[a * 2 + 1] = (d % 4096) + v
       color[3 * a] = smooth(1.22, 2.26, l - 1 / l)
       if (j < rows - 1 && i < TILE) {

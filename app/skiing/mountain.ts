@@ -1,8 +1,11 @@
+import { crest } from './moguls'
+import { PIPE_LIP, remaining, rise } from './halfpipe'
+export { PIPE_LIP } from './halfpipe'
+
 // Terrain coordinates are metres east (x) and metres down the fall line (d).
 // Every decision is spatial so revisiting a tile never advances a shared PRNG.
 export const CLASSIC = 7043
 export const TILE = 32
-export const PIPE_LIP = 15
 // Clear snow between the inner poles, excluding the two 1.54 m panels.
 export const GATE_WIDTH = 7.6
 const GATE_OFFSET = GATE_WIDTH / 2 + 0.77
@@ -247,7 +250,16 @@ export function mountain(seed: number) {
       resort && raceLane(Math.round(lane / 8), section) === lane
         ? smooth(5, 90, Math.min(distance, LENGTH - distance))
         : 0
-    const across = x - mix(center(lane, d), lane * 96, courseWidth)
+    // A cut pipe is straight down the hill. Bending the center under an
+    // airborne skier would move the deck through the outgoing arc.
+    const pipe = lane % 4 === 0 ? park * park : 0
+    const across =
+      x -
+      mix(
+        center(lane, d),
+        lane * 96,
+        Math.max(courseWidth, smooth(0, 0.64, pipe), smooth(0.16, 0.82, bumps)),
+      )
     const gap = Math.abs(across)
     const width =
       14 +
@@ -264,17 +276,14 @@ export function mountain(seed: number) {
     const groomed =
       Math.max(courseWidth, resort + park) *
       (1 - smooth(width - 1.7, width + 0.6, gap))
-    // Stagger the crests between the troughs, leaving softer shoulders.
+    // Straight, regularly cut summer training lanes and softer runouts.
     let hump = 0,
       relief = 0
-    if (bumps > 0) {
-      const cross =
-        x + 3.1 * noise(x / 22 + 76, d / 23) + 0.51 * Math.sin(0.32 * d)
-      const along = d + 3.65 * noise(x / 17, d / 25 + 722)
-      hump = 0.5 + 0.5 * Math.cos(0.96 * cross) * Math.cos(0.69 * along)
-      const size =
-        (0.51 + 0.22 * noise(x / 9, d / 11)) * (1 - 0.81 * smooth(10, 22, gap))
-      relief = bumps * size * (hump * hump - 0.33)
+    const training =
+      bumps * (1 - smooth(10, 15, gap)) * smooth(4, 32, Math.abs(d))
+    if (training > 0) {
+      hump = crest(across, d)
+      relief = training * (0.71 * hump - 0.124)
     }
     if (wind > 0) {
       const cross = x + 0.56 * d + 3.1 * noise(x / 16, d / 22)
@@ -288,14 +297,14 @@ export function mountain(seed: number) {
       width,
       groomed,
       park,
-      pipe: lane % 4 === 0 ? park * park : 0,
+      pipe,
       powder,
       cliffs,
       wild,
       ice,
       slush,
       wind,
-      bumps,
+      bumps: training,
       hump,
       relief,
       resort,
@@ -352,7 +361,11 @@ export function mountain(seed: number) {
     const cover = mix(loose, 0.018 + 0.135 * dust * dust, groomed)
     const firm = mix(cover, 0.024 + 0.07 * dust, ice)
     const wet = mix(firm, 0.21 + 0.14 * slush, surface.slush)
-    const depth = mix(wet, 0.066 + 0.35 * dust, wind)
+    const depth = mix(
+      mix(wet, 0.066 + 0.35 * dust, wind),
+      0.08 + 0.11 * dust,
+      bumps,
+    )
     return {
       depth,
       groomed,
@@ -401,7 +414,7 @@ export function mountain(seed: number) {
     // constructed kickers, flags or a halfpipe.
     const natural = type === WILD || type === WIND
     const active =
-      (type === PARK ||
+      ((type === PARK && lane % 4 !== 0) ||
         (natural &&
           (first || random(lane, row, 1) > (type === WIND ? 0.58 : 0.76)))) &&
       region(x, d + 44) === type &&
@@ -488,18 +501,16 @@ export function mountain(seed: number) {
     }
 
     const gap = Math.abs(cover.across)
-    if (
-      cover.pipe < 0.55 ||
-      gap > PIPE_LIP ||
-      gap + Math.abs(dx) + dd < PIPE_LIP
-    )
+    if (cover.pipe < 0.72 || gap > PIPE_LIP || gap + Math.abs(dx) < PIPE_LIP)
       return
     const wall = Math.sign(cover.across)
-    const across = trail(x + dx, d + dd).across * wall - gap
-    if (gap + across <= PIPE_LIP) return
-    const fraction = (PIPE_LIP - gap) / across
+    const across = wall * dx
+    if (across <= 0) return
+    const rem = remaining(gap)
+    if (across < rem) return
+    const fraction = Math.max(0, rem / across)
     return {
-      x: x + dx * fraction,
+      x: x + wall * (PIPE_LIP - gap),
       d: d + dd * fraction,
       fraction,
       wall,
@@ -530,9 +541,9 @@ export function mountain(seed: number) {
       // rhythm on each mountain. Their bounded heights keep distant tiles aligned.
       2.48 * Math.cos(d * 0.033) +
       0.54 * Math.sin(d * 0.056 + phase) +
-      rolling * (1 - 0.89 * groomed) +
+      rolling * (1 - 0.89 * groomed - 0.86 * surface.bumps) +
       rough *
-        (1 - 0.988 * groomed - 0.66 * surface.ice - 0.36 * surface.bumps) +
+        (1 - 0.988 * groomed - 0.66 * surface.ice - 0.95 * surface.bumps) +
       bank *
         (1.65 + noise(x / 34, d / 46) * (3 + cliffs * 2 + powder)) *
         (1 - 0.8 * wild)
@@ -560,13 +571,7 @@ export function mountain(seed: number) {
     // A curved transition rises all the way to the lip. Only the outer
     // deck flattens and feathers into the mountain.
     if (pipe > 0) {
-      const wall = clamp((gap - 4) / (PIPE_LIP - 4))
-      y +=
-        pipe *
-        5.6 *
-        wall ** 2 *
-        (0.25 + 0.75 * wall) *
-        (1 - smooth(17, 29, gap))
+      y += pipe * rise(gap) * (1 - smooth(15, 27, gap))
     }
     const f = feature(lane, Math.floor(d / 112))
     const t = d - f.d
@@ -974,6 +979,16 @@ export function mountain(seed: number) {
     ) {
       const x = tx * TILE + 16
       add('Tower', x, line.d, 1, 0, 0.43, line.y - height(x, line.d))
+    }
+    // Mark the shoulders of the five parallel lanes at every third turn.
+    const trainingLane = Math.round((tx + 0.5) / 3)
+    for (const side of [-1, 1]) {
+      const x = 96 * trainingLane + side * 10.5
+      if (Math.floor(x / TILE) !== tx) continue
+      for (let d = td * TILE; d < (td + 1) * TILE; d += 16) {
+        if (d > 34 && trail(x, d).bumps > 0.89)
+          add('Wand', x, d, 1, side > 0 ? Math.PI : 0)
+      }
     }
     if (tx % 3 === 0) {
       const lane = tx / 3

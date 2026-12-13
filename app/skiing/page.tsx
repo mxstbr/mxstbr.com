@@ -1,8 +1,8 @@
 'use client'
 
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, useMemo, type PointerEvent } from 'react'
 import { loadGame, type Mode } from './game'
-import { regions, openingRegion, WILD } from './mountain'
+import { regions, openingRegion, WILD, mountain } from './mountain'
 import { useWorlds, Worlds } from './worlds'
 import { MAX_SPEED } from './physics'
 import { Swipes } from './swipes'
@@ -87,6 +87,7 @@ const commands = [
   ['Jump', 'Space'],
   ['Hold to spin', 'Z'],
   ['Hold to backflip', 'X'],
+  ['Safety / mute grab', 'G', 'F'],
   ['Pause', 'Esc', 'P'],
 ]
 const stats = {
@@ -98,7 +99,8 @@ const stats = {
   message: '',
   air: false,
   linedUp: false,
-  edge: '',
+  rhythm: 0,
+  switched: false,
 }
 type Game = NonNullable<Awaited<ReturnType<typeof loadGame>>>
 
@@ -108,7 +110,16 @@ export default function Skiing() {
   const swipes = useRef(new Swipes())
   const guides = useRef<HTMLDivElement>(null)
   const worlds = useWorlds()
-  const { seed } = worlds
+  const { seed, start } = worlds
+  const startArea = useMemo(
+    () =>
+      seed
+        ? start
+          ? mountain(seed).region(start.x, start.d)
+          : openingRegion(seed)
+        : WILD,
+    [seed, start],
+  )
   const [library, setLibrary] = useState(false)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>(
     'loading',
@@ -157,7 +168,8 @@ export default function Skiing() {
               (p.race.missed ? 'DNF' : p.race.elapsed.toFixed(1) + 's')
             : '',
           air: p.airborne,
-          edge: p.rebound > 0.3 ? 'rebound' : p.flex > 0.65 ? 'loaded' : '',
+          rhythm: p.moguls.streak,
+          switched: p.rotation.switched,
           linedUp: p.airborne && p.rotation.ready && !p.crash,
           message:
             p.crash > 0
@@ -171,6 +183,7 @@ export default function Skiing() {
       },
       controller.signal,
       prepareAudio,
+      start,
     )
       .then((instance) => {
         if (!instance) return
@@ -193,7 +206,7 @@ export default function Skiing() {
       game.current?.dispose()
       game.current = null
     }
-  }, [seed])
+  }, [seed, start])
 
   useEffect(() => {
     if (hud.points > best) {
@@ -278,6 +291,8 @@ export default function Skiing() {
           'Space',
           'KeyZ',
           'KeyX',
+          'KeyF',
+          'KeyG',
         ].includes(k)
       )
         return
@@ -301,6 +316,8 @@ export default function Skiing() {
           : Number(held('ArrowUp', 'KeyW'))
       input.spin = pressed.has('KeyZ')
       input.flip = pressed.has('KeyX')
+      if (k === 'KeyF' || k === 'KeyG')
+        input.grab = pressed.has('KeyF') ? -1 : Number(pressed.has('KeyG'))
       if (k === 'Space' && down && !event.repeat) input.jump = true
     }
     function blur() {
@@ -336,7 +353,14 @@ export default function Skiing() {
         onPointerDown={(e) => {
           if (mode !== 'playing') return
           const el = e.currentTarget
-          if (swipes.current.start(e, el.clientWidth, el.clientHeight))
+          if (
+            swipes.current.start(
+              e,
+              el.clientWidth,
+              el.clientHeight,
+              game.current?.airborne ? game.current.input : undefined,
+            )
+          )
             el.setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
@@ -417,7 +441,7 @@ export default function Skiing() {
             )}
           </div>
           <footer>
-            {seed && <Location area={openingRegion(seed)} />}
+            {seed && <Location area={startArea} />}
             <button
               className="seed"
               onClick={() => setLibrary(true)}
@@ -431,17 +455,21 @@ export default function Skiing() {
       ) : (
         <>
           <div className="score">
-            <Location
-              area={seed && !hud.distance ? openingRegion(seed) : hud.area}
-            />
+            <Location area={!hud.distance ? startArea : hud.area} />
             <strong>{hud.points.toLocaleString()}</strong> pts
+            {hud.switched && <div className="race-time">Switch</div>}
+            {hud.rhythm > 0 && (
+              <div className="race-time">
+                {hud.rhythm} linked {hud.rhythm === 1 ? 'bump' : 'bumps'}
+              </div>
+            )}
             {hud.race && <div className="race-time">{hud.race}</div>}
           </div>
           <div className="readout">
             <div>
               <strong>{hud.speed}</strong> km/h
             </div>
-            <div className={'meter ' + hud.edge}>
+            <div className="meter">
               <div
                 style={{
                   width:
@@ -482,7 +510,7 @@ export default function Skiing() {
               </span>
               <span>{hud.air ? 'Front' : 'Tuck'}</span>
               <span>{hud.air ? 'Back' : 'Brake'}</span>
-              {!hud.air && <small>Tap to jump</small>}
+              <small>{hud.air ? 'Hold to grab' : 'Tap to jump'}</small>
             </div>
           </div>
         </>
@@ -503,9 +531,10 @@ export default function Skiing() {
         {library ? (
           <Worlds
             worlds={worlds}
+            spot={mode === 'paused' ? game.current?.spot : start}
             onLoad={(next) => {
               setLibrary(false)
-              if (next === seed) return
+              if (next === seed && !start) return
               setMode('ready')
               setStatus('loading')
               setHud(stats)
@@ -532,20 +561,22 @@ export default function Skiing() {
             </div>
             <p className="touch-help">
               Slide your left thumb sideways to carve. On the right, swipe up to
-              tuck, down to brake or tap to jump.
+              tuck, down to brake or tap to jump. In the air, hold still on the
+              right for a safety grab, or on the left for a mute.
             </p>
             <p>
-              Switch edges when the speed bar turns gold to spring into the next
-              turn. Hold a turn longer to slow down.
+              Switch edges when the marks beside your skis turn gold to spring
+              into the next turn. Hold a turn longer to slow down.
             </p>
             <p>
               In the air, steer to spin. Up pitches you forward and down pitches
-              you back. Release just before 360°. Green means you’re lined up to
-              land.
+              you back. Release on green. A 180 lands switch. Another 180 turns
+              you forward again.
             </p>
             <p>
-              Ski through Start to race. Pass between every pair of matching
-              flags for a finish time.
+              Release your turn at the pipe lip to come back in. In moguls, link
+              eight short turns for a bonus. To race, cross Start and pass
+              between every pair of flags.
             </p>
             <button className="primary" onClick={close}>
               Got it

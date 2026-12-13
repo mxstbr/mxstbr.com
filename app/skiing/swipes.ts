@@ -14,6 +14,7 @@ type Swipe = {
   x: number
   y: number
   tap: boolean
+  still: boolean
 }
 
 // The side where a thumb lands owns that pointer until release, even
@@ -22,7 +23,7 @@ export class Swipes {
   steer?: Swipe
   pace?: Swipe
 
-  start(e: Point, width: number, height: number) {
+  start(e: Point, width: number, height: number, air?: Controls) {
     const mouse = e.pointerType === 'mouse'
     const axis = mouse || e.clientX < width * 0.5 ? 'steer' : 'pace'
     if (this[axis]) return false
@@ -37,8 +38,10 @@ export class Swipes {
       start: e.timeStamp,
       x: e.clientX,
       y: e.clientY,
-      tap: axis === 'pace',
+      tap: !air && axis === 'pace',
+      still: !!air,
     }
+    if (air) air.grab = axis === 'pace' ? 1 : -1
     return true
   }
 
@@ -53,8 +56,16 @@ export class Swipes {
   move(e: Point, input: Controls) {
     const swipe = this.get(e.pointerId)
     if (!swipe) return
-    if (swipe.tap && Math.hypot(e.clientX - swipe.x, e.clientY - swipe.y) > 9)
+    if (
+      (swipe.tap || swipe.still) &&
+      Math.hypot(e.clientX - swipe.x, e.clientY - swipe.y) > 9
+    ) {
       swipe.tap = false
+      if (swipe.still) {
+        swipe.still = false
+        input.grab = this.pace?.still ? 1 : this.steer?.still ? -1 : 0
+      }
+    }
     const position = swipe.axis === 'steer' ? e.clientX : -e.clientY
     const offset = position - swipe.origin
     // Give the thumb room to rest, then roll in pressure smoothly.
@@ -72,11 +83,17 @@ export class Swipes {
     if (released) {
       this.move(e, input)
       if (swipe.tap && e.timeStamp - swipe.start < 225) input.jump = true
-      if (swipe.axis === 'steer' && e.timeStamp - swipe.start < 85)
+      if (
+        !swipe.still &&
+        swipe.axis === 'steer' &&
+        e.timeStamp - swipe.start < 85
+      )
         input.tap = input.steer
     }
     input[swipe.axis] = 0
     this[swipe.axis] = undefined
+    if (swipe.still)
+      input.grab = this.pace?.still ? 1 : this.steer?.still ? -1 : 0
     return swipe.axis
   }
 }

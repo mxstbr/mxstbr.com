@@ -1,6 +1,45 @@
 import { MAX_SPEED, type Run } from './physics'
 import { clamp, smooth, type Prop } from './mountain'
 
+// Synthesize the impacts once. Wet snow gives in little clumps, then
+// releases air through a film of water. Dry crust fractures in a much
+// shorter, brighter cascade. No per-frame buffer or node creation.
+function grains(context: AudioContext, wet: boolean) {
+  // The highest grain is below 5 kHz. A 24 kHz source preserves
+  // that texture even at the highest playback rate.
+  const rate = 24000
+  const data = context.createBuffer(1, rate * 2.5, rate)
+  const samples = data.getChannelData(0)
+  for (let i = 0; i < (wet ? 875 : 2960); i++) {
+    const at = Math.floor(Math.random() * samples.length)
+    const life = wet
+      ? 0.018 + 0.061 * Math.random()
+      : 0.002 + 0.021 * Math.random()
+    const pitch = wet ? 170 + Math.random() * 760 : 1180 + Math.random() * 2900
+    const volume = (0.16 + 0.84 * Math.random() ** 2) * (wet ? 0.25 : 0.36)
+    let phase = 0,
+      last = 0,
+      low = 0
+    for (let j = 0; j < Math.floor(life * rate); j++) {
+      const t = j / (rate * life)
+      const envelope = Math.min(1, t * (wet ? 16 : 65)) * (1 - t) ** 3
+      const noise = Math.random() * 2 - 1
+      phase +=
+        (2 * Math.PI * pitch * (wet ? 0.64 + 1.33 * t : 1 - 0.42 * t)) / rate
+      low += 0.45 * (noise - low)
+      const texture = wet
+        ? low * 1.19 + 0.84 * Math.sin(phase)
+        : 0.54 * noise + 0.36 * (noise - last) + 0.33 * Math.sin(phase)
+      samples[(at + j) % samples.length] += texture * envelope * volume
+      last = noise
+    }
+  }
+  // Keep coincident grains from clipping under a full edge load.
+  for (let i = 0; i < samples.length; i++)
+    samples[i] /= 1 + 2.6 * Math.abs(samples[i])
+  return data
+}
+
 // Independent, overlapping beds of wind, ski contact and displaced snow.
 export function sound(context: AudioContext) {
   const data = context.createBuffer(
@@ -12,9 +51,14 @@ export function sound(context: AudioContext) {
   for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
   // Read different sections of the loop to keep the layers uncorrelated.
   let offset = 0
-  function channel(filterType: BiquadFilterType, spatial = false, q = 1) {
+  function channel(
+    filterType: BiquadFilterType,
+    spatial = false,
+    q = 1,
+    buffer = data,
+  ) {
     const source = context.createBufferSource()
-    source.buffer = data
+    source.buffer = buffer
     source.loop = true
     const filter = context.createBiquadFilter()
     filter.type = filterType
@@ -25,11 +69,16 @@ export function sound(context: AudioContext) {
     source.connect(filter).connect(volume)
     if (stereo) volume.connect(stereo).connect(context.destination)
     else volume.connect(context.destination)
-    source.start(0, offset)
+    source.start(0, offset % buffer.duration)
     offset += 0.317
-    return (level: number, hz: number, pan = 0) => {
+    return (level: number, hz: number, pan = 0, rate = 1) => {
       const now = context.currentTime
-      volume.gain.setTargetAtTime(level, now, spatial ? 0.026 : 0.07)
+      volume.gain.setTargetAtTime(
+        level,
+        now,
+        buffer !== data ? 0.012 : spatial ? 0.026 : 0.07,
+      )
+      if (buffer !== data) source.playbackRate.setTargetAtTime(rate, now, 0.055)
       filter.frequency.setTargetAtTime(hz, now, spatial ? 0.035 : 0.08)
       stereo?.pan.setTargetAtTime(pan, now, 0.032)
     }
@@ -40,7 +89,11 @@ export function sound(context: AudioContext) {
     powder = channel('lowpass', true, -1),
     rattle = channel('bandpass', true, 2.1),
     blade = channel('bandpass', true, 3.8),
-    melt = channel('bandpass', true, 0.73),
+    melt = channel('bandpass', true, 1.4),
+    slosh = channel('lowpass', true, -1, grains(context, true)),
+    crust = channel('bandpass', true, 1.25, grains(context, false)),
+    spindrift = channel('bandpass', true, 1.18),
+    whistle = channel('bandpass', true, 18),
     thump = channel('lowpass'),
     pass = channel('bandpass', true)
   let score = 0
@@ -54,7 +107,8 @@ export function sound(context: AudioContext) {
     wind(
       speed *
         (0.43 + 0.24 * p.rush + 0.13 * p.rebound + 0.32 * gust) *
-        (1 - 0.24 * p.turnLoad),
+        (1 - 0.24 * p.turnLoad) *
+        (1 - 0.46 * ridge - 0.35 * slush),
       135 +
         speed * 390 +
         330 * p.rush +
@@ -108,7 +162,7 @@ export function sound(context: AudioContext) {
     loose(
       sliding *
         (1 - cut) *
-        (1 - 0.65 * ice - 0.49 * slush) *
+        (1 - 0.65 * ice - 0.84 * slush - 0.84 * ridge) *
         (1 - 0.91 * depth) *
         (0.069 + 0.122 * edge) *
         (1 + 0.16 * grain),
@@ -118,7 +172,11 @@ export function sound(context: AudioContext) {
     // A deep turn throws a broad, muffled rush past the outside ear.
     const plume = clamp(0.37 + 0.8 * edge + 0.2 * p.release + 0.18 * p.rebound)
     powder(
-      sliding * ((0.15 + 0.84 * plume ** 2) * depth + p.skid * 0.39),
+      sliding *
+        ((0.15 + 0.84 * plume ** 2) *
+          depth *
+          (1 - 0.63 * ridge - 0.58 * slush) +
+          p.skid * 0.39),
       295 + 135 * speed + 255 * plume + 58 * grain,
       outside,
     )
@@ -129,13 +187,42 @@ export function sound(context: AudioContext) {
       2850 + 1460 * speed + 730 * edge + 350 * grain,
       outside,
     )
+    const wake = sliding * Math.sqrt(slush)
+    const wash = clamp(
+      0.53 + 0.36 * Math.sin(p.distance * 0.534) + 0.26 * grain,
+    )
+    const surge = clamp(0.16 + 0.67 * edge + 0.62 * p.release + 0.26 * p.impact)
     melt(
-      sliding *
-        slush *
-        (0.15 + 0.18 * edge) *
-        (0.81 + 0.33 * grain + 0.19 * Math.sin(p.distance * 0.62)),
-      645 + 290 * speed + 145 * grain,
-      outside * 0.74,
+      wake * (0.23 + 0.44 * surge) * (0.73 + 0.42 * wash),
+      266 + 205 * speed + 328 * wash + 153 * edge,
+      outside,
+    )
+    slosh(
+      wake * (0.69 + 0.85 * surge + 0.29 * wash),
+      1240 + 1550 * speed + 450 * grain,
+      outside,
+      0.56 + 0.64 * speed + 0.15 * wash,
+    )
+    // Windward snow alternates bare, wind-scoured plates and brittle
+    // ridges. The crust follows the skis. The crosswind stays aloft.
+    const ripples = clamp(0.46 + 1.9 * p.snow.relief + 0.24 * grain)
+    const cross =
+      p.mountain.sunlight.side * Math.sin(0.94 * context.currentTime)
+    crust(
+      sliding * ridge * (0.28 + 0.79 * ripples + 0.72 * edge),
+      2020 + 1730 * ripples,
+      outside,
+      0.65 + 0.52 * speed + 0.16 * edge,
+    )
+    spindrift(
+      gust * (0.105 + 0.075 * speed),
+      1780 + 931 * gust + 200 * speed,
+      0.84 * cross,
+    )
+    whistle(
+      gust * (1.22 + 0.5 * speed),
+      318 + 65 * gust + 24 * speed + 18 * cross,
+      -0.76 * cross,
     )
     // Ruts and flat-ski chatter interrupt the contact with short rasps.
     const rough =

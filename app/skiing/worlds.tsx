@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { readDrop, type DropIn } from './physics'
 import { CLASSIC, openingRegion, regions } from './mountain'
 
 type Visit = { seed: number; visited: number; favorite: boolean }
@@ -36,6 +37,7 @@ function fresh(history: Visit[]) {
 
 export function useWorlds() {
   const [history, setHistory] = useState<Visit[]>([])
+  const [start, setStart] = useState<DropIn>()
   const [saved, setSaved] = useState(true)
   const loaded = useRef(false)
 
@@ -55,7 +57,8 @@ export function useWorlds() {
     if (saved) for (const item of read()) visits.set(item.seed, item)
     return Array.from(visits.values()).sort((a, b) => b.visited - a.visited)
   }
-  function visit(seed?: number) {
+  function visit(seed?: number, spot?: DropIn) {
+    setStart(spot)
     const items = mergedHistory()
     const next = seed && valid(seed) ? seed : fresh(items)
     const favorite = items.find((v) => v.seed === next)?.favorite ?? false
@@ -81,20 +84,26 @@ export function useWorlds() {
     loaded.current = true
     const url = new URL(location.href)
     const target = Number(url.searchParams.get('seed'))
-    visit(target)
+    visit(
+      target,
+      valid(target) ? readDrop(url.searchParams.get('at')) : undefined,
+    )
     // A shared link selects a world once. Reloading still starts a fresh mountain.
     if (url.searchParams.has('seed')) {
       url.searchParams.delete('seed')
+      url.searchParams.delete('at')
       window.history.replaceState(window.history.state, '', url)
     }
   }, [])
-  return { history, seed: history[0]?.seed, star, visit, saved }
+  return { history, seed: history[0]?.seed, star, visit, saved, start }
 }
 
 export function Worlds({
   worlds,
   onLoad,
+  spot,
 }: {
+  spot?: DropIn
   worlds: ReturnType<typeof useWorlds>
   onLoad: (seed?: number) => void
 }) {
@@ -105,12 +114,13 @@ export function Worlds({
     ? history
     : [...history, classic]
   const previous = rows.filter((v) => v.seed !== seed)
-  async function share() {
+  async function share(at?: DropIn) {
     const url = new URL('/skiing', location.origin)
     url.searchParams.set('seed', String(seed))
+    if (at) url.searchParams.set('at', at.x.toFixed(2) + ',' + at.d.toFixed(2))
     try {
       await navigator.clipboard.writeText(url.href)
-      setCopied('Link copied')
+      setCopied(at ? 'Spot copied' : 'Link copied')
     } catch {
       setCopied(url.href)
     }
@@ -170,6 +180,11 @@ export function Worlds({
   return (
     <div className="world-list">
       {history[0] && row(history[0])}
+      {spot && (
+        <button className="secondary" onClick={() => share(spot)}>
+          {copied === 'Spot copied' ? copied : 'Copy link to this spot'}
+        </button>
+      )}
       {copied.startsWith('http') && (
         <input
           aria-label="Share link"

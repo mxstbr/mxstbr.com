@@ -32,6 +32,65 @@ function shadow() {
   return shade
 }
 
+// Two camera-facing edge marks travel with the skier, just outside
+// the boots. Keep the real-time release cue off the throttled HUD.
+function edgeCue() {
+  const load = { value: 0 },
+    spring = { value: 0 }
+  const cue = new T.Mesh(
+    new T.PlaneGeometry(2, 2),
+    new T.ShaderMaterial({
+      uniforms: { load, spring },
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: `
+      varying vec2 mark;
+      uniform float spring;
+      void main(){
+        mark=position.xy;
+        vec4 center=modelViewMatrix*vec4(0.,0.,0.,1.);
+        center.xy+=mark*(.68+.15*spring);
+        gl_Position=projectionMatrix*center;
+      }
+    `,
+      fragmentShader: `
+      varying vec2 mark;
+      uniform float load;
+      uniform float spring;
+      void main(){
+        float r=length(mark);
+        float reach=abs(mark.y);
+        float on=smoothstep(.52,.62,load);
+        float edge=abs(r-.85);
+        float aa=max(.011,fwidth(r)*.6);
+        float ends=1.-smoothstep(.13+.23*load,.21+.23*load,reach);
+        float width=.022+.012*on;
+        float glow=.36*exp(-18.*edge)*(on+spring);
+        float ring=1.-smoothstep(width-aa,width+aa,edge);
+        float outline=1.-smoothstep(width+.019-aa,width+.019+aa,edge);
+        vec3 center=mix(vec3(.88,.94,1.),vec3(1.,.715,.04),on);
+        center=mix(center,vec3(1.,.99,.84),spring);
+        vec3 color=mix(vec3(.19,.117,.038),center,ring);
+        gl_FragColor=vec4(color,ends*min(1.,outline+glow)*min(1.,load*.58+on+spring));
+      }
+    `,
+    }),
+  )
+  cue.renderOrder = 20
+  cue.frustumCulled = false
+  return {
+    cue,
+    update(p: Run) {
+      load.value = p.flex
+      spring.value = p.rebound
+      cue.visible =
+        !p.airborne && !p.fall && (p.flex > 0.025 || p.rebound > 0.04)
+      cue.position.set(0.29 * p.lean, 0.42, 0.025)
+    },
+  }
+}
+
 const tracks = 64
 const powder = 520
 const flakes = 1120
@@ -40,6 +99,7 @@ export function effects(scene: T.Scene, mountain: Mountain, grain: T.Texture) {
   const { height, random } = mountain
   const wake = powderWake(scene, grain, mountain)
   const contact = shadow()
+  const edges = edgeCue()
   // Twin ribbons trace the actual width and arcs of the skis. Split the
   // strip at each takeoff instead of leaving marks across a gap.
   const ribbon = new T.BufferGeometry()
@@ -161,7 +221,7 @@ export function effects(scene: T.Scene, mountain: Mountain, grain: T.Texture) {
     }),
   )
   spray.frustumCulled = false
-  scene.add(lines, spray, contact)
+  scene.add(lines, spray, contact, edges.cue)
   const cloud = Array.from({ length: powder }, () => ({
     x: 0,
     y: 0,
@@ -198,6 +258,7 @@ export function effects(scene: T.Scene, mountain: Mountain, grain: T.Texture) {
     blown += dt * wind * 11 * p.mountain.sunlight.side
     const { skid, snowImpact } = p
     wake(p, dt)
+    edges.update(p)
     const slide = (p.fall?.side ?? 0) * skid
     const gap = p.airborne ? p.y - height(p.x, p.d) : 0
     contact.position.y = 0.055 - gap

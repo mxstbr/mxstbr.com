@@ -1,4 +1,5 @@
 import * as T from 'three'
+import { BEAT, LANE_WIDTH, SWING } from './moguls'
 import { GATE_WIDTH, PIPE_LIP, type Mountain } from './mountain'
 
 export function noiseMap({ random }: Mountain) {
@@ -332,8 +333,17 @@ export function snowMaterial(grain: T.Texture) {
           diffuseColor.rgb+=surface.z*((rib-.5)*.38+.13*relief-vec3(.15,.073,.017));
         }
         if(surface.w>0.) {
-          float crown=smoothstep(.23,.84,surface.w);
-          diffuseColor.rgb+=smoothstep(.0,.15,surface.w)*mix(vec3(-.21,-.13,-.052),vec3(.13,.085,.035),crown);
+          float crown=smoothstep(.24,.89,surface.w);
+          float cut=smoothstep(.0,.15,surface.w);
+          float phase=cos(p.y*${(Math.PI / BEAT).toFixed(8)});
+          float channel=abs(mod(cover.z-${SWING.toFixed(2)}*phase+2.,${LANE_WIDTH.toFixed(1)})-2.);
+          float rut=1.-smoothstep(.22,.76+fwidth(channel)*.3,channel);
+          vec3 polish=mix(vec3(.45,.676,.79),vec3(.19,.454,.59),abs(phase))*(.73+.36*coarse+.14*wind);
+          diffuseColor.rgb=mix(diffuseColor.rgb,polish,.43*cut*rut);
+          diffuseColor.rgb+=cut*mix(vec3(-.09,-.045,-.025),vec3(.22,.15,.075),crown);
+          float turn=1.-smoothstep(.92,1.,1.-abs(phase));
+          float brush=1.-smoothstep(.48,.56,channel);
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.075,.346,.63),.17*brush*turn*cut);
         }
         // Faint arcs from previous skiers lead through each pair. The
         // short patch of course dye spans only the clear gate opening.
@@ -352,8 +362,13 @@ export function snowMaterial(grain: T.Texture) {
         }
         // Painted edges make both lips readable from the flat bottom.
         float rim=abs(abs(cover.z)-${PIPE_LIP.toFixed(1)});
-        float dye=(1.-smoothstep(.075,.18+fwidth(cover.z),rim))*smoothstep(.55,.79,cover.w);
-        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.12,.42,.75),dye*(.55+.32*coarse));
+        float wall=smoothstep(.52,.94,cover.w);
+        float dye=(1.-smoothstep(.018,.05+fwidth(cover.z),rim))*wall;
+        float bottom=abs(abs(cover.z)-3.72);
+        float track=1.-smoothstep(.038,.084+fwidth(cover.z),bottom);
+        float mark=1.-smoothstep(.075,.21+fwidth(p.y),abs(mod(p.y,16.)-8.));
+        dye=max(dye,wall*(.41*track+.76*mark*smoothstep(4.,5.8,abs(cover.z))));
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.027,.262,.682),dye*(.63+.28*coarse));
         diffuseColor.rgb*=mix(vec3(1.),vec3(.38,.55,.74),vColor.b);
         if(vColor.r>.01&&cover.w<.1){
           float stripe=sampleSnow(vec2(p.x*152.,(p.x+p.y)*532.));

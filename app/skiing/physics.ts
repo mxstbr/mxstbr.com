@@ -11,6 +11,8 @@ import {
   WILD,
   PARK,
 } from './mountain'
+import { MogulLine, LANE_WIDTH } from './moguls'
+import { bank, project } from './halfpipe'
 import { Rotation } from './rotation'
 
 export const MAX_YAW = 1.06
@@ -27,24 +29,39 @@ export const controls = () => ({
   jump: false,
   spin: false,
   flip: false,
+  grab: 0,
 })
 export type Controls = ReturnType<typeof controls>
 export const damp = (n: number, target: number, rate: number, dt: number) =>
   mix(n, target, 1 - Math.exp(-dt * rate))
+
+export type DropIn = { x: number; d: number }
+
+export function readDrop(value: string | null): DropIn | undefined {
+  if (!value || !/^[-+]?\d+(?:\.\d+)?,\d+(?:\.\d+)?$/.test(value)) return
+  const [x, d] = value.split(',').map(Number)
+  if (Math.abs(x) <= 1e8 && d <= 1e8) return { x, d }
+}
 
 export class Run {
   x = 0
   d = 0
   y: number
   snow: ReturnType<Mountain['snow']>
-  constructor(readonly mountain: Mountain) {
-    this.snow = mountain.snow(0, 0)
-    this.area = mountain.region(0, 0)
-    this.y = mountain.height(0, 0)
+  constructor(
+    readonly mountain: Mountain,
+    { x, d }: DropIn = { x: 0, d: 0 },
+  ) {
+    this.x = x
+    this.d = d
+    this.snow = mountain.snow(x, d)
+    this.area = mountain.region(x, d)
+    this.y = mountain.height(x, d)
   }
   distance = 0
   points = 0
   gates = 0
+  readonly moguls = new MogulLine()
   speed = 7
   vy = 0
   turn = 0
@@ -57,6 +74,7 @@ export class Run {
   private edgeSide = 0
   private edgeAngle = 0
   private edgeTime = 0
+  private unwind = 0
   private edgeLoad = 0
   private spring = 0
   private springTime = 0
@@ -79,6 +97,7 @@ export class Run {
   private pulseTime = 0
   private lastGrade = BASE_GRADE
   yaw = 0
+  wallYaw = 0
   pitch = -Math.atan(BASE_GRADE)
   roll = 0
   tuck = 0
@@ -110,10 +129,9 @@ export class Run {
     side: number
     vx: number
     vd: number
-    duration: number
-    from: number
-    to: number
-    drift: number
+    grade: number
+    center: number
+    exit: boolean
   }
   private floorSpeed = -BASE_GRADE * this.speed
 
@@ -216,6 +234,10 @@ export class Run {
       dt,
     )
     const { carve, float, heading } = this
+    const inPipe =
+      this.snow.pipe >= 0.72 && Math.abs(this.snow.across) <= PIPE_LIP
+    const wallBank = inPipe ? bank(this.snow.across) : 0
+    const slopeForce = -GRAVITY * wallBank
     const reversing = control * heading < 0
     const grip =
       1.83 -
@@ -227,7 +249,7 @@ export class Run {
       0.07 * tracked -
       0.48 * ice -
       0.21 * slush +
-      0.11 * bumps
+      1.96 * bumps
     // Open the radius at speed. Coming off an edge should describe a
     // second arc, including when swapping straight from left to right.
     const arc = reversing ? 1 : 1 - (heading / MAX_YAW) ** 2
@@ -238,14 +260,31 @@ export class Run {
       -releaseRate,
       releaseRate,
     )
-    const targetRate = control * grip * arc - (1 - Math.abs(control)) * centre
+    // Gravity turns a slow approach back into the pipe. Steep snow
+    // limits how much edge input can alter that trajectory.
+    const turnRate =
+      (control * grip * arc - (1 - Math.abs(control)) * centre) *
+      (1 - 0.86 * Math.abs(wallBank))
+    // Both shoulders of a groove resist a long skid. Banking from
+    // one to the other takes short pole plants. A sustained traverse
+    // breaks out of the line and can cross into the next one.
+    const offset = this.x - LANE_WIDTH * Math.round(this.x / LANE_WIDTH)
+    const laneForce =
+      bumps *
+      (1 - smooth(0.47, 0.77, this.edgeTime)) *
+      (1 - smooth(1.5, 2, Math.abs(offset)))
+    const targetRate = mix(
+      turnRate,
+      control * 4.5 * arc - 3 * offset - 9 * heading,
+      laneForce,
+    )
     const rate = this.airborne ? 0 : targetRate
     this.yawRate = damp(
       this.yawRate,
       rate + deflect,
       this.airborne
         ? 14
-        : 15.5 + 8.5 * carve - 7.2 * float - 6.1 * ice - 4 * slush,
+        : 15.5 + 8.5 * carve - 7.2 * float - 6.1 * ice - 4 * slush + 14 * bumps,
       dt,
     )
     // A very fast, flat ski wanders. Use distance, not frame noise, so
@@ -284,19 +323,22 @@ export class Run {
         (1 - 0.8 * this.turnLoad)
     if (this.wallFlight) {
       const wall = this.wallFlight
-      const t = (this.airTime + dt) / wall.duration
-      const exit = smooth(0.35, 3.4, wall.drift * wall.side)
-      const landing = mix(
-        wall.to,
-        Math.atan2(wall.vx + wall.drift, wall.vd),
-        exit,
+      const vertical = this.vy + wall.grade * wall.vd
+      // The skis follow the arc through its apex. There's no fixed
+      // flight duration, steering target or predetermined touchdown.
+      const landing = Math.atan2(
+        wall.exit && this.airTime > 0.3 ? wall.vx : wall.side * vertical,
+        wall.vd,
       )
-      const yaw = mix(wall.from, landing, smooth(0, 1, t))
-      this.yawRate = (yaw - this.yaw) / dt
-      this.yaw = yaw
+      this.yaw = damp(this.yaw, clamp(landing, -MAX_YAW, MAX_YAW), 10, dt)
+      this.yawRate = 0
     } else {
+      const bankRate = this.airborne
+        ? 0
+        : (slopeForce * Math.cos(heading)) / this.speed
       this.yaw = clamp(
-        (this.airborne ? this.yaw : heading + this.weave) + dt * this.yawRate,
+        (this.airborne ? this.yaw : heading + this.weave) +
+          dt * (this.yawRate + bankRate),
         -MAX_YAW,
         MAX_YAW,
       )
@@ -370,7 +412,19 @@ export class Run {
     const ground = height(this.x, this.d)
     const ahead = height(this.x + side * 0.85, this.d + forward * 0.85)
     const rawGrade = (ground - ahead) / 0.85
-    const grade = clamp(rawGrade, this.snow.pipe > 0.5 ? -1 : -0.48, 1)
+    const downGrade = inPipe ? ground - height(this.x, this.d + 1) : 0
+    const runningGrade =
+      bumps > 0
+        ? (ground -
+            this.snow.relief -
+            ahead +
+            this.mountain.trail(this.x + side * 0.85, this.d + forward * 0.85)
+              .relief) /
+          0.85
+        : rawGrade
+    const grade = inPipe
+      ? clamp(downGrade * forward, -0.45, 1)
+      : clamp(runningGrade, -0.48, 1)
     let flightTime = dt
     if (!this.airborne) {
       // Sustained pressure cuts into the snow. A short correction barely
@@ -380,7 +434,8 @@ export class Run {
       // Speed is measured in the horizontal plane. Project gravity onto
       // the line of travel, then back onto that plane. Tucking reduces air
       // drag. It cannot power the skis up a ramp or across flat snow.
-      const pull = (DOWNHILL_GRAVITY * grade) / (1 + grade * grade)
+      const pull =
+        (DOWNHILL_GRAVITY * grade) / (1 + grade * grade) + slopeForce * side
       const air =
         0.00565 - 0.00145 * this.tuck + 0.0028 * smooth(45, 54, this.speed)
       const snow =
@@ -389,7 +444,7 @@ export class Run {
         depth * (1.25 + 0.075 * this.speed) -
         0.71 * ice +
         slush * (1.65 + 0.115 * this.speed) +
-        bumps * (0.45 + 2.7 * hump * hump)
+        bumps * (0.43 + 5.4 * hump * hump)
       // As the ski straightens, the rider unweights it for the edge change.
       const unload = this.rebound * smooth(0.05, 0.32, grade)
       const scrub =
@@ -410,7 +465,7 @@ export class Run {
         pull +
         rebound -
         snow -
-        (air + 0.0028 * depth + scrub) * this.speed ** 2 -
+        (air + 0.0028 * depth + 0.052 * bumps + scrub) * this.speed ** 2 -
         this.braking * (23 - 9.8 * ice + 3.2 * slush)
       this.speed = clamp(
         this.speed + acceleration * dt * (0.5 + 0.5 * steering),
@@ -440,7 +495,9 @@ export class Run {
       if (pop && !lip && this.nextLip(0.24, side, forward)) this.popTimer = 0.27
       const loaded = this.popTimer > 0
       if (loaded) this.popTimer -= dt
-      const manual = loaded ? this.popTimer <= 0 : pop
+      const manual =
+        Math.abs(wallBank) < 0.34 && (loaded ? this.popTimer <= 0 : pop)
+      if (pop && Math.abs(wallBank) >= 0.34 && !lip) this.popTimer = 0.33
       const ledge =
         !park &&
         bumps < 0.3 &&
@@ -467,7 +524,13 @@ export class Run {
           this.y = height(lip.x, lip.d)
           flightTime *= 1 - lip.fraction
           if (lip.wall) {
-            this.launchWall(lip, forward, lip.across / dt, loaded || pop)
+            this.launchWall(
+              lip,
+              forward,
+              lip.across / dt,
+              loaded || pop,
+              control,
+            )
           } else {
             // The built ramps are much steeper than natural wind lips.
             // Carry the incoming tangent and land on the following apron.
@@ -495,19 +558,21 @@ export class Run {
       4.2,
       dt,
     )
+    if (!this.airborne) flightTime = 0
     input.jump = false
     const prevX = this.x,
       prevD = this.d
     const wall = this.wallFlight
-    if (wall && this.airTime > 0.18) {
-      // Scale the steering force by hang time, so a short jump can
-      // still clear the rim instead of repeatedly catching the same wall.
-      wall.drift += ((control * 14) / wall.duration ** 2) * flightTime
+    if (wall && wall.exit) {
+      if (control * wall.side < 0.35) wall.exit = false
+      else if (this.airTime > 0.14) wall.vx += wall.side * flightTime * 7.6
     }
-    const vx = wall ? wall.vx + wall.drift : side * this.speed
+    const vx = wall ? wall.vx : side * this.speed
     const vd = wall ? wall.vd : forward * this.speed
     const onSnow = this.speed * (dt - flightTime)
-    this.x += side * onSnow + vx * flightTime
+    const dx = side * onSnow
+    this.x +=
+      (inPipe && onSnow ? project(this.snow.across, dx) : dx) + vx * flightTime
     this.d += forward * onSnow + vd * flightTime
     this.distance +=
       onSnow + (wall ? Math.hypot(vx, vd) : this.speed) * flightTime
@@ -524,24 +589,35 @@ export class Run {
       this.hang = damp(this.hang, landing ? 0.12 : 1, landing ? 11 : 8, dt)
       this.y += flightTime * (this.vy - 0.5 * this.airGravity * flightTime)
       this.vy -= this.airGravity * flightTime
-      if (!fall) this.rotation.step(flightTime, input)
+      if (!fall) this.rotation.step(flightTime, input, landing)
       if (this.y <= floor) {
         this.impact = clamp((-this.vy - grade * this.speed) / 17, 0.2, 1)
         this.y = floor
         this.airborne = false
+        if (wall) {
+          // Convert vertical motion back into speed along the curved landing.
+          const s = bank(this.x - wall.center)
+          const vertical = this.vy + wall.grade * vd
+          const traverse = s ? vx * Math.sqrt(1 - s * s) + vertical * s : vx
+          this.speed = clamp(Math.hypot(vd, traverse), 4, MAX_SPEED)
+          this.yaw = clamp(Math.atan2(traverse, vd), -MAX_YAW, MAX_YAW)
+          this.impact *= 1 - 0.66 * Math.abs(s)
+        }
         this.wallFlight = undefined
         this.lastGrade = grade
         this.floorSpeed = -this.speed * grade
         this.jumpTimer = 0.2
         const rotation = this.rotation
-        rotation.contact()
+        rotation.contact(!!this.fall)
         if (this.fall || !rotation.aligned) {
           if (!this.fall) this.wipeout(rotation.spin || this.yaw || 1)
           else if (this.fall.time === 0) this.fall.tumble = rotation.tumble
           this.impact = 1
         } else if (this.airTime > 0.23) {
           const bonus =
-            Math.round(this.airTime * 50) + rotation.turns ** 2 * 200
+            Math.round(this.airTime * 50) +
+            rotation.turns ** 2 * 200 +
+            rotation.grabPoints
           this.points += bonus
           this.announce(
             (rotation.trick || this.airTime.toFixed(1) + 's air') +
@@ -555,12 +631,29 @@ export class Run {
       this.hang = damp(this.hang, 0, 10, dt)
       this.y = floor
     }
+    const wallSine =
+      inPipe && !this.airborne ? bank(this.snow.across + this.x - prevX) : 0
+    const bankYaw = Math.atan2(
+      side * Math.sqrt(1 - wallSine * wallSine),
+      forward,
+    )
+    this.wallYaw = damp(
+      this.wallYaw,
+      wallSine ? bankYaw - this.yaw : 0,
+      wallSine ? 32 : 9,
+      dt,
+    )
     this.pitch = damp(
       this.pitch,
       this.airborne
         ? clamp(Math.atan2(this.vy, this.speed), -0.56, 0.38)
-        : -Math.atan(mix(grade, this.lastGrade, 0.26)),
-      this.airborne ? 6 : 19 - 11 * bumps - 5 * wind,
+        : wallSine
+          ? Math.atan2(
+              side * wallSine - grade,
+              Math.sqrt(1 - (side * wallSine) ** 2),
+            )
+          : -Math.atan(mix(grade, this.lastGrade, 0.26)),
+      this.airborne ? 6 : wallSine ? 36 : 19 - 11 * bumps - 5 * wind,
       dt,
     )
     const slope =
@@ -571,8 +664,20 @@ export class Run {
       this.roll,
       this.airborne
         ? 0
-        : clamp(Math.atan(slope * Math.cos(this.pitch)), -0.64, 0.64),
-      14 - 7 * bumps,
+        : wallSine
+          ? Math.asin(
+              clamp(
+                (wallSine * Math.cos(bankYaw) +
+                  Math.sqrt(1 - wallSine ** 2) *
+                    downGrade *
+                    Math.sin(bankYaw)) /
+                  Math.sqrt(1 + downGrade * downGrade * (1 - wallSine ** 2)),
+                -0.994,
+                0.994,
+              ),
+            )
+          : clamp(Math.atan(slope * Math.cos(this.pitch)), -0.64, 0.64),
+      wallSine ? 36 : 14 - 7 * bumps,
       dt,
     )
     if (this.race) this.race.elapsed += dt
@@ -649,6 +754,17 @@ export class Run {
       this.race = undefined
       if (!this.crash) this.announce('Course exited')
     }
+    const linked = this.moguls.step(
+      prevD,
+      this.d,
+      this.x,
+      control,
+      this.airborne || this.fall ? 0 : bumps,
+    )
+    if (linked) {
+      this.points += linked
+      this.announce('Perfect line  +' + linked)
+    }
     this.area = region(this.x, this.d)
     this.snow = this.mountain.snow(this.x, this.d)
   }
@@ -675,22 +791,28 @@ export class Run {
       }
       this.edgeTime = this.edgeAngle = this.edgeLoad = this.flex = 0
       this.edgeSide = side
+      this.unwind = Math.max(0, -this.heading * side)
     }
     if (side) {
       this.edgeTime += dt
       this.edgeAngle += Math.max(0, this.yawRate * side) * dt
       this.edgeLoad = Math.max(this.edgeLoad, this.turnLoad)
-      const arc = this.edgeAngle
-      const length = this.edgeTime
+      // The first part of a linked turn crosses the old arc. Give the
+      // skier a full release window once the new downhill edge engages.
+      const arc = Math.max(0, this.edgeAngle - this.unwind * 0.78)
+      const length =
+        this.edgeTime -
+        this.unwind * (0.41 + 0.17 * this.float - 0.13 * this.carve)
       this.flex =
-        smooth(0.27, 0.69, arc) *
-        (1 - smooth(0.96, 1.48, arc)) *
-        smooth(0.18, 0.38, length) *
-        (1 - smooth(0.7 + 0.08 * this.float, 1.13 + 0.1 * this.float, length)) *
-        smooth(0.36, 0.8, this.edgeLoad) *
-        smooth(0.04, 0.34, this.heading * side) *
-        smooth(8, 21, this.speed) *
-        (1 - 0.56 * this.snow.ice - 0.27 * this.snow.slush)
+        smooth(0.23 + 0.075 * this.float, 0.55 + 0.075 * this.float, arc) *
+        (1 - smooth(1.07, 1.73, arc)) *
+        smooth(0.17, 0.34, length) *
+        (1 -
+          smooth(0.88 + 0.08 * this.float, 1.23 + 0.13 * this.float, length)) *
+        smooth(0.26, 0.71, this.edgeLoad) *
+        smooth(-0.05, 0.21, this.heading * side) *
+        smooth(7, 18, this.speed) *
+        (1 - this.snow.bumps)
     }
     // Extend into the next arc. A deeper surface spreads the return
     // over more of the transition and absorbs some of the stored force.
@@ -718,26 +840,27 @@ export class Run {
     forward: number,
     across: number,
     pop: boolean,
+    steering: number,
   ) {
-    // Aim down the pipe, slightly inside the next transition. Resolve
-    // the takeoff velocity once, then let gravity and steering take over.
-    const duration = 0.85 + 0.66 * smooth(6, 26, across) + (pop ? 0.2 : 0)
+    // The wall redirects the transverse component upward. Preserve
+    // velocity along the valley; the fall line keeps descending under us.
     const vd = forward * this.speed
-    const d = lip.d + vd * duration
-    const { trail, height } = this.mountain
-    const center = lip.x - trail(lip.x, d).across
-    const x = center + lip.wall * (PIPE_LIP - 2.25)
-    const vx = (x - lip.x) / duration
-    this.vy = (height(x, d) - this.y) / duration + 0.5 * GRAVITY * duration
+    const center = lip.x - lip.wall * PIPE_LIP
+    const grade =
+      (this.mountain.height(center, lip.d) -
+        this.mountain.height(center, lip.d + 12)) /
+      12
+    const lift = clamp(across * 0.94, 4, 18.4) + (pop ? 3.1 : 0)
+    this.airGravity = 21
+    this.vy = lift - vd * grade
     this.usedWall = lip.wall
     this.wallFlight = {
       side: lip.wall,
-      vx,
       vd,
-      duration,
-      from: this.yaw,
-      to: clamp(Math.atan2(vx, vd) - lip.wall * 0.43, -MAX_YAW, MAX_YAW),
-      drift: 0,
+      vx: -lip.wall * (0.68 + lift * 0.038),
+      grade,
+      center,
+      exit: steering * lip.wall > 0.4,
     }
   }
 

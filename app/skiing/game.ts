@@ -5,7 +5,7 @@ import { effects } from './effects'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { mix, smooth, mountain } from './mountain'
-import { Run, controls, damp } from './physics'
+import { Run, controls, damp, type DropIn } from './physics'
 import { athlete } from './skier'
 import { horizon, noiseMap } from './sky'
 import { createTerrain } from './terrain'
@@ -18,6 +18,7 @@ export async function loadGame(
   hud: (run: Run) => void,
   signal: AbortSignal,
   prepareAudio = false,
+  start?: DropIn,
 ) {
   const { scene: models } = await new GLTFLoader().loadAsync(
     '/skiing/alpine.glb',
@@ -88,7 +89,7 @@ export async function loadGame(
   )
   scene.add(sky.vista, skier.root)
   const programs = renderer.compileAsync(scene, camera)
-  let run = new Run(slope)
+  let run = new Run(slope, start)
   let chase = new ChaseCamera(run)
   let audio: ReturnType<typeof sound> | undefined
   // Opening the output device can take hundreds of milliseconds. Prepare
@@ -104,7 +105,13 @@ export async function loadGame(
     }
     return context
   }
-  if (prepareAudio) void openAudio()?.suspend()
+  if (prepareAudio) {
+    const output = openAudio()
+    if (output) {
+      void output.suspend()
+      audio = sound(output)
+    }
+  }
   let mode: Mode = 'ready'
   const input = controls()
   const budget = new FrameBudget()
@@ -199,6 +206,12 @@ export async function loadGame(
   }
   return {
     input,
+    get spot() {
+      return { x: run.x, d: run.d }
+    },
+    get airborne() {
+      return run.airborne
+    },
     audio(enabled: boolean) {
       if (!enabled || mode !== 'playing') {
         void audio?.context.suspend()
@@ -215,7 +228,7 @@ export async function loadGame(
       previous = 0
       Object.assign(input, controls())
       if (mode === 'ready' || reset) {
-        run = new Run(slope)
+        run = new Run(slope, start)
         chase = new ChaseCamera(run)
         launch = 0
       }
