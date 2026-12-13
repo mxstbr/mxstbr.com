@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { loadGame, type Mode } from './game'
-import { regions, SEED } from './mountain'
+import { regions } from './mountain'
+import { useWorlds, Worlds } from './worlds'
 import type { Controls } from './physics'
 
 const icons = {
@@ -101,6 +102,10 @@ type Game = NonNullable<Awaited<ReturnType<typeof loadGame>>>
 export default function Skiing() {
   const canvas = useRef<HTMLCanvasElement>(null)
   const game = useRef<Game | null>(null)
+  const drag = useRef<{ id: number; x: number } | null>(null)
+  const worlds = useWorlds()
+  const { seed } = worlds
+  const [library, setLibrary] = useState(false)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>(
     'loading',
   )
@@ -114,6 +119,7 @@ export default function Skiing() {
   const dialog = useRef<HTMLDialogElement>(null)
 
   useEffect(() => {
+    if (!seed) return
     const controller = new AbortController()
     try {
       setBest(Number(localStorage.getItem('fall-line:best')) || 0)
@@ -127,6 +133,7 @@ export default function Skiing() {
     let last = 0
     loadGame(
       canvas.current!,
+      seed,
       (p) => {
         const t = performance.now()
         if (t - last < 65) return
@@ -174,7 +181,7 @@ export default function Skiing() {
       game.current?.dispose()
       game.current = null
     }
-  }, [])
+  }, [seed])
 
   useEffect(() => {
     if (hud.points > best) {
@@ -185,20 +192,22 @@ export default function Skiing() {
     }
   }, [hud.points, best])
   useEffect(() => {
-    if (help || mode === 'paused') dialog.current?.showModal()
+    if (library || help || mode === 'paused') dialog.current?.showModal()
     else dialog.current?.close()
-  }, [help, mode])
+  }, [help, mode, library])
 
   function change(next: Mode, reset = false) {
     if (!game.current) return
     setHelp(false)
+    drag.current = null
     game.current.mode(next, reset)
     game.current.audio(!muted)
     setMode(next)
     canvas.current?.focus({ preventScroll: true })
   }
   function close() {
-    if (help) setHelp(false)
+    if (library) setLibrary(false)
+    else if (help) setHelp(false)
     else change('playing')
   }
   function toggleSound() {
@@ -212,7 +221,14 @@ export default function Skiing() {
     const pressed = new Set<string>()
     function key(event: KeyboardEvent) {
       const instance = game.current
-      if (!instance || event.metaKey || event.ctrlKey || event.altKey || help)
+      if (
+        !instance ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        help ||
+        library
+      )
         return
       const k = event.code,
         down = event.type === 'keydown'
@@ -278,14 +294,16 @@ export default function Skiing() {
       window.removeEventListener('keydown', key)
       window.removeEventListener('keyup', key)
     }
-  }, [mode, help, muted])
+  }, [mode, help, muted, library])
 
   function touch(name: keyof Controls, label: string, direction?: -1 | 1) {
     const press = (active: boolean) => {
       const input = game.current?.input
       if (!input) return
-      if (name === 'steer') input.steer = active ? direction! : 0
-      else if (active || name === 'tuck' || name === 'brake')
+      if (name === 'steer') {
+        if (active) input.steer = direction!
+        else if (input.steer === direction) input.steer = 0
+      } else if (active || name === 'tuck' || name === 'brake')
         input[name] = active
     }
     return (
@@ -311,7 +329,30 @@ export default function Skiing() {
   const ready = mode === 'ready'
   return (
     <main className={'ski ' + mode}>
-      <canvas tabIndex={-1} ref={canvas} aria-label="Endless downhill skiing" />
+      <canvas
+        tabIndex={-1}
+        ref={canvas}
+        aria-label="Endless downhill skiing"
+        onPointerDown={(e) => {
+          if (mode !== 'playing' || drag.current) return
+          drag.current = { id: e.pointerId, x: e.clientX }
+          e.currentTarget.setPointerCapture(e.pointerId)
+        }}
+        onPointerMove={(e) => {
+          const start = drag.current
+          if (!start || start.id !== e.pointerId || !game.current) return
+          const travel = Math.min(147, e.currentTarget.clientWidth * 0.21)
+          const offset = e.clientX - start.x
+          const value = Math.max(-1, Math.min(1, offset / travel))
+          game.current.input.steer = value
+          if (Math.abs(value) === 1) start.x = e.clientX - value * travel
+        }}
+        onLostPointerCapture={(e) => {
+          if (drag.current?.id !== e.pointerId) return
+          drag.current = null
+          if (game.current) game.current.input.steer = 0
+        }}
+      />
       <div className="shade" />
       <div className="tools">
         <button
@@ -380,7 +421,13 @@ export default function Skiing() {
           </div>
           <footer>
             <Location area={0} />
-            <span>Seed {SEED}</span>
+            <button
+              className="seed"
+              onClick={() => setLibrary(true)}
+              disabled={!seed}
+            >
+              Seed {seed} · Worlds <Icon name="right" />
+            </button>
             {best > 0 && <span>Best {best.toLocaleString()}</span>}
           </footer>
         </section>
@@ -430,13 +477,26 @@ export default function Skiing() {
           e.preventDefault()
           close()
         }}
-        aria-label={help ? 'Controls' : 'Paused'}
+        className={library ? 'library' : ''}
+        aria-label={library ? 'World history' : help ? 'Controls' : 'Paused'}
       >
         <button className="close" aria-label="Close" onClick={close}>
           <Icon name="close" />
         </button>
-        <h2>{help ? 'Controls' : 'Paused'}</h2>
-        {help ? (
+        <h2>{library ? 'World history' : help ? 'Controls' : 'Paused'}</h2>
+        {library ? (
+          <Worlds
+            worlds={worlds}
+            onLoad={(next) => {
+              setLibrary(false)
+              if (next === seed) return
+              setMode('ready')
+              setStatus('loading')
+              setHud(stats)
+              worlds.visit(next)
+            }}
+          />
+        ) : help ? (
           <>
             <div className="keys">
               {commands.map(([name, key, other]) => (
@@ -455,11 +515,12 @@ export default function Skiing() {
               ))}
             </div>
             <p className="touch-help">
-              Hold the arrows to turn. Tuck for speed or brake for tighter
-              turns. Tap ↑ to jump, then 360° or Flip in the air.
+              Tuck for speed or brake for tighter turns. Tap ↑ to jump, then
+              360° or Flip in the air.
             </p>
             <p>
-              Follow the flags for jumps. Pass between matching gates and finish
+              Drag across the snow to steer, or tap the arrows to adjust your
+              line and hold to carve. Pass between matching gates and finish
               rotations before landing to score.
             </p>
             <button className="primary" onClick={close}>
@@ -481,6 +542,9 @@ export default function Skiing() {
               onClick={() => change('playing', true)}
             >
               Restart
+            </button>
+            <button className="secondary" onClick={() => setLibrary(true)}>
+              World history · #{seed}
             </button>
             <button className="secondary" onClick={() => setHelp(true)}>
               Controls

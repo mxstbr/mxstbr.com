@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { clamp, height, random, smooth } from './mountain'
+import { clamp, smooth, type Mountain } from './mountain'
 import type { Run } from './physics'
 
 // A low, soft contact shadow stays beneath the skier even across a long jump.
@@ -28,31 +28,30 @@ function shadow() {
 }
 
 const tracks = 64
-const powder = 280
+const powder = 410
 const flakes = 470
-export function effects(scene: T.Scene) {
+export function effects(scene: T.Scene, { height, random }: Mountain) {
   const contact = shadow()
-  const groove = new T.PlaneGeometry(0.115, 1)
-  const lines = new T.InstancedMesh(
-    groove,
+  // Twin ribbons trace the actual width and arcs of the skis. Split the
+  // strip at each takeoff instead of leaving marks across a gap.
+  const ribbon = new T.BufferGeometry()
+  const vertices = new T.BufferAttribute(new Float32Array(tracks * 4 * 3), 3)
+  const indices = new T.BufferAttribute(new Uint16Array(tracks * 12), 1)
+  ribbon.setAttribute('position', vertices)
+  ribbon.setIndex(indices)
+  const lines = new T.Mesh(
+    ribbon,
     new T.MeshBasicMaterial({
-      color: 0x7293b6,
+      color: 0x698eb6,
+      side: T.DoubleSide,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.36,
       depthWrite: false,
     }),
-    tracks * 2,
   )
   lines.frustumCulled = false
-  const history: {
-    x: number
-    d: number
-    y: number
-    angle: number
-    grade: number
-    len: number
-  }[] = []
-  const pose = new T.Object3D()
+  const history: { points: number[]; start: boolean }[] = []
+  let mark = false
   const particles = new T.BufferGeometry()
   const pos = new T.BufferAttribute(new Float32Array((powder + flakes) * 3), 3)
   const info = new T.BufferAttribute(new Float32Array((powder + flakes) * 2), 2)
@@ -109,7 +108,6 @@ export function effects(scene: T.Scene) {
     dt: number,
     time: number,
     intro: number,
-    brake: boolean,
     screen: number,
   ) {
     const gap = p.y - height(p.x, p.d)
@@ -120,63 +118,68 @@ export function effects(scene: T.Scene) {
       forward = Math.cos(p.yaw)
     if (previous !== p) {
       history.length = 0
+      mark = false
       cloud.forEach((dot) => (dot.life = 0))
       lastX = p.x
       lastD = p.d
       previous = p
     }
-    const length = Math.hypot(lastX - p.x, lastD - p.d)
-    if (length > 0.24) {
-      if (!p.airborne && gap < 0.2 && length < 3) {
-        const slope = (p.y - height(lastX, lastD)) / length
-        const x = (lastX + p.x) / 2,
-          d = (lastD + p.d) / 2
-        history.push({
-          x,
-          d,
-          y: height(x, d),
-          angle: p.yaw,
-          grade: Math.atan(slope),
-          len: Math.hypot(length, length * slope) + 0.024,
-        })
-        if (history.length > tracks) history.shift()
+    if (p.airborne || gap > 0.2) mark = false
+    else if (!mark || Math.hypot(lastX - p.x, lastD - p.d) > 0.22) {
+      const points: number[] = []
+      for (const sideOfSki of [-1, 1]) {
+        for (const edge of [-1, 1]) {
+          const offset =
+            sideOfSki * p.stance +
+            (0.051 + 0.02 * p.turnLoad + 0.04 * p.braking) * edge
+          const x = p.x + offset * forward,
+            d = p.d - offset * side
+          points.push(x, height(x, d) + 0.028, d)
+        }
       }
+      history.push({ points, start: !mark })
+      if (history.length > tracks) history.shift()
+      mark = true
       lastX = p.x
       lastD = p.d
     }
-    lines.count = 0
-    for (const point of history) {
-      for (const s of [-0.175, 0.175]) {
-        const x = point.x + s * Math.cos(point.angle),
-          d = point.d - s * Math.sin(point.angle)
-        pose.position.set(x - p.x, point.y - p.y + 0.026, p.d - d)
-        pose.rotation.set(point.grade - Math.PI / 2, -point.angle, 0, 'YXZ')
-        pose.scale.set(1, point.len, 1)
-        pose.updateMatrix()
-        lines.setMatrixAt(lines.count++, pose.matrix)
+    let index = 0
+    history.forEach(({ points, start }, i) => {
+      for (let k = 0; k < 4; k++) {
+        const v = i * 4 + k
+        vertices.setXYZ(
+          v,
+          points[3 * k] - p.x,
+          points[3 * k + 1] - p.y,
+          p.d - points[3 * k + 2],
+        )
+        if (!start && i && k % 2 === 0) {
+          indices.setXYZ(index, v - 4, v - 3, v)
+          indices.setXYZ(index + 3, v, v - 3, v + 1)
+          index += 6
+        }
       }
-    }
-    lines.instanceMatrix.needsUpdate = true
+    })
+    ribbon.setDrawRange(0, index)
+    vertices.needsUpdate = indices.needsUpdate = true
     const speed = smooth(4, 34, p.speed)
     const force = clamp(
-      0.17 +
-        Math.abs(p.turn) * 0.7 +
-        p.impact +
-        (brake ? 0.78 : 0) +
-        speed * 0.22,
+      0.1 + p.turnLoad * 0.82 + p.impact + p.braking * 0.78 + speed * 0.22,
     )
     if (!p.airborne && intro < 0.98) {
-      for (let i = 0; i < dt * (60 + force * 390); i++) {
+      for (let i = 0; i < dt * (60 + force * (p.area === 1 ? 650 : 460)); i++) {
         const dot = cloud[cursor++ % powder]
         const s = cursor % 2 ? 1 : -1
-        const lateral = s * (1 + Math.random() * force * 4) - p.turn * 3
+        const lateral =
+          s * (0.65 + Math.random() * force * 2.8) -
+          p.turn * (3 + Math.random() * 4)
         const offset = 0.2 * s
         dot.x = p.x + forward * offset - side * 0.52
         dot.d = p.d - side * offset - forward * 0.52
         dot.y = p.y + 0.15 - 0.52 * Math.sin(p.pitch)
-        dot.vx = lateral * forward - side * 1.5
-        dot.vd = -lateral * side - forward * 1.5
-        dot.vy = Math.random() * (1 + force * 4)
+        dot.vx = lateral * forward + side * p.speed * 0.12
+        dot.vd = -lateral * side + forward * p.speed * 0.12
+        dot.vy = Math.random() * (1 + force * (p.area === 1 ? 7.8 : 5.7))
         dot.size =
           Math.random() > 0.4
             ? Math.random() * 0.09 + 0.025
@@ -189,12 +192,12 @@ export function effects(scene: T.Scene) {
       dot.x += dot.vx * dt
       dot.d += dot.vd * dt
       dot.y += dot.vy * dt
-      dot.vy -= 8.1 * dt
+      dot.vy -= 11.5 * dt
       pos.setXYZ(i, dot.x - p.x, dot.y - p.y, p.d - dot.d)
       info.setXY(
         i,
         dot.size * (1.6 - dot.life * 0.6),
-        dot.life * (dot.size > 0.15 ? 0.29 : 0.95),
+        dot.life * (dot.size > 0.15 ? 0.33 + 0.12 * p.turnLoad : 0.95),
       )
     })
     const wrap = (n: number, len: number) => n - Math.floor(n / len) * len

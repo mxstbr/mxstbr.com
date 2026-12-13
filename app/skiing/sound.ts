@@ -29,9 +29,9 @@ export function sound() {
     carve = channel('bandpass'),
     thump = channel('lowpass')
   let score = 0
-  function update(p: Run, braking: boolean) {
+  function update(p: Run) {
     const speed = p.speed / 41
-    const edge = Math.abs(p.turn) + (braking ? 0.62 : 0)
+    const edge = p.turnLoad + p.braking * 0.62
     wind(
       speed * 0.55,
       150 + speed * 440 + 45 * Math.sin(context.currentTime * 4),

@@ -292,7 +292,7 @@ def fir(name, heavy, lod):
                     rows.append(row)
                 tree.rings(rows, lambda k,b: (
                     tint(snow, (.64 if b<(2 if lod else 3) else .99)*(1 if k else .84))
-                    if snowy else tint(needles, (.6 if b<3 else 1.14))), False)
+                    if snowy else tint(needles, (.72 if b<3 else 1.37))), False)
             drop = .37*length
             if not lod:
                 branch([(0,.6,1,.17),(.45,1.06,1.17,-drop*.46),(.88,.75,.54,-drop),
@@ -303,7 +303,7 @@ def fir(name, heavy, lod):
                               w*.45,needles,4,.03)
             elif not heavy:
                 branch([(0,.35,.95,.25),(.59,1,1,-drop*.76),(1,.06,.14,-drop-.1)],False)
-            if heavy or rng.random()<.82 or i==levels-1:
+            if heavy or rng.random()<.71 or i==levels-1:
                 branch([(0,.52,1,.55),(.57,1,1.05,h*.96-drop*.44),(.92,.7,.74,h*.82-drop),
                         (1.04,.12,.17,h*.58-drop-.12)],True)
     tree.loft((0,0,8.26), [(-.6,.34,.35),(0,.44,.47),(.5,.29,.26),(.99,.03,.02)],
@@ -314,6 +314,104 @@ for heavy in [False,True]:
     for lod in [False,True]:
         fir(("Fir" if heavy else "Pine")+("Far" if lod else ""),heavy,lod)
 
+# Retain the same trunk, branch positions and silhouettes across detail levels.
+def birch(name,lod):
+    tree=Part(name)
+    r=Random(500)
+    trunk=[(0,0,-.86),(.08,.03,2.15),(-.09,.08,3.8),(.15,.23,5.6),
+           (.03,.07,6.76),(-.12,.08,8.22)]
+    bark="dfd8ce"
+    for i,(a,b) in enumerate(zip(trunk,trunk[1:])):
+        tree.tube(a,b,.17-i*.03,bark,6,.85)
+        if not lod:
+            for j in range(7):
+                z=r.uniform(.04,.94)
+                start=Vector(a).lerp(Vector(b),z)
+                tree.tube(start,start+Vector((0,0,.018+j*.003)),(.17-i*.03)*(1.025-z*.12),"544755",6)
+    r=Random(83)
+    for i in range(19):
+        a=i*2.4+r.uniform(-.2,.2)
+        h=(i+.6)/19
+        pos=Vector(trunk[1+int(4*h)]).lerp(Vector(trunk[2+int(4*h)]),4*h%1)
+        direction=Vector((cos(a),sin(a),0))
+        normal=Vector((-sin(a),cos(a),0))
+        vertical=Vector((0,0,1))
+        span=(1.85-.9*h)*r.uniform(.69,1.22)
+        fork=pos+direction*span*.61+vertical*r.uniform(.32,.92)
+        end=fork+direction*span*.43+normal*r.uniform(-.26,.26)+vertical*r.uniform(.65,1.43)
+        tree.tube(pos,fork,.074-.03*h,"756668",5,.67)
+        tree.tube(fork,end,.045-.02*h,"534c54",5,.29)
+        tree.tube(pos+vertical*.05,fork+vertical*.052,.063,snow,5,.59)
+        if lod: continue
+        twigs=Random(i*13)
+        for j in range(4):
+            section=fork.lerp(end,.235*j)
+            tip=section+normal*(1 if j%2 else -1)*twigs.uniform(.28,.61)+vertical*twigs.uniform(.32,.73)+direction*.27
+            tree.tube(section,tip,.023,"695553",4,.22)
+            tree.tube(section+vertical*.02,tip+vertical*.014,.022,snow,4,.12)
+            tree.tube(section.lerp(tip,.4),tip-normal*.28+vertical*.13,.012,"5c5257",4,.2)
+
+
+def stone_pine(name,lod):
+    # Broad, wind-pruned crowns frame an open lower storey.
+    tree=Part(name)
+    r=Random(72)
+    trunk=[(0,0,-.7),(.21,0,2.4),(.12,.15,3.6),(-.35,.15,5.1),(-.85,.02,6.28),(-1.6,0,7.16)]
+    for i,(a,b) in enumerate(zip(trunk,trunk[1:])):
+        tree.tube(a,b,.257-.037*i,"5e3e37",7,.78)
+    for i in range(16):
+        a=i*2.4
+        h=(i+.3)/16
+        p=Vector(trunk[1+int(4*h)]).lerp(Vector(trunk[2+int(4*h)]),4*h%1)
+        span=2.25*(1-h*.64)*r.uniform(.68,1.14)
+        fork=p+Vector((cos(a)*span*.61,sin(a)*span*.61,.39))
+        end=p+Vector((cos(a)*span-.14,sin(a)*span,.92))
+        tree.tube(p,fork,.115-.061*h,"493435",5,.7)
+        tree.tube(fork,end,.067,"412f32",5,.23)
+        crown=Random(i*16)
+        for j in range(1 if lod else 4):
+            pt=end+Vector((0,0,.13)) if lod else end+Vector((.57*cos(j*2.4),.54*sin(j*2.4),crown.uniform(-.16,.26)))
+            size=1.26 if lod else crown.uniform(.61,.92)
+            tree.loft(pt,[(-.48,.24,.24),(-.17,size,size*.8),(.1,size*.96,size*.72),
+              (.34,size*.67,size*.49),(.43,.21,.17)],
+              lambda k,b: ["133439","204235","d5e4ed",snow][k],6 if lod else 9,smooth=False,fold=.22)
+            if not lod:
+                for b in range(4):
+                    angle=b*1.57+j*.73
+                    tree.tube(pt,pt+Vector((size*cos(angle),size*.82*sin(angle),-.36)),.18,"1b4037",5,.04)
+
+
+def spruce(name,lod):
+    tree=Part(name)
+    tree.tube((0,0,-.64),(0,0,11.7),.185,"493738",8,.12)
+    r=Random(227)
+    for i in range(13):
+        t=i/13
+        h=1.48+10.21*t
+        width=(1-.83*t)*r.uniform(1.03,1.56)
+        count=10 if lod else 22
+        rows=[]
+        for z,w in [(-.77,1),(-.27,.92),(-.21,.87),(.27,.61),(1.15,.05)]:
+            row=[]
+            for j in range(count):
+                a=j*tau/count+i*1.83
+                radius=w*width*(.82+.29*(j%2)+.14*sin(j*71+i))
+                y=z+(.38 if j%2==0 else 0)*w
+                row.append((radius*cos(a),radius*sin(a),h+y))
+            rows.append(row)
+        tree.rings(rows,lambda k,b:["163838","21504b","94b6ce",
+            snow if i%3!=0 else "286057"][k],False)
+        if not lod:
+            for j in range(5):
+                a=tau*(j+.4*i)/5
+                tree.tube((0,0,h+.64),(cos(a)*width*.94,sin(a)*width*.94,h-.55),width*.161,
+                          "d5e6f6" if j%2 else "285247",5,.29)
+
+
+for make, label in [(birch,"Birch"),(stone_pine,"StonePine"),(spruce,"Spruce")]:
+    make(label,False)
+    make(label+"Far",True)
+
 rock = Part("Granite")
 for x,y,z,r in [(0,0,0,1),(.65,-.24,-.32,.71),(-.54,.21,-.25,.73)]:
     shape = [(cos(i*tau/9)*rng.uniform(.75,1.16),sin(i*tau/9)*rng.uniform(.72,1.16),
@@ -323,6 +421,31 @@ for x,y,z,r in [(0,0,0,1),(.65,-.24,-.32,.71),(-.54,.21,-.25,.73)]:
         rows.append([(x+r*(a*w+.21*h),y+r*b*w,z+r*(h+c*w)) for a,b,c in shape])
     rock.rings(rows, lambda k,i: (rng.choice(["474d59","424050","5b5760","73727a"])
                                    if k<2 else snow),False)
+
+def outcrop():
+    # Fractured, tilted strata with wind-blown snow on exposed shoulders.
+    crag=Part("Buttress")
+    r=Random(721)
+    for x,y,w,h in [(0,0,.72,1.0),(.57,.02,.39,.72),(-.61,.06,.44,.81),
+                    (.17,.63,.52,.46),(-.23,-.56,.49,.56),(-.61,.54,.32,.29),
+                    (.65,.48,.38,.32)]:
+        corners=[]
+        for i in range(9):
+            a=i*tau/9
+            corners.append((cos(a)*r.uniform(.87,1.19), sin(a)*r.uniform(.83,1.12),r.uniform(-.12,.12)))
+        rows=[]
+        for z,width in [(-2.25,1.14),(-.72,1),(-.6,1.16),(-.1,1.05),
+                        (.28,.96),(.4,.84),(.45,.93),(.65,.86),(.84,.81),(.88,.84),(.98,.71),(1.02,.27)]:
+            row=[]
+            for u,v,dz in corners:
+                row.append((x+w*(u*width+.20*z),y+w*(v*width-.24*z),h*(z+dz+.21*u)))
+            rows.append(row)
+        tone=[r.choice(["504952","645d63","564e52","3d3943","766f70"]) for _ in corners]
+        crag.rings(rows,lambda k,i: snow if k>=9 else
+            tint(tone[i],(.68 if k in (1,5) else 1.)*r.uniform(.77,1.15)), False)
+
+
+outcrop()
 
 for name,c in [("RedGate","ff3419"),("BlueGate","0975fa")]:
     gate = Part(name)
@@ -381,6 +504,8 @@ for collection in [skier, scenery, studio]:
     scene.collection.children.link(collection)
 layout = {
     "Pine":(-8,5,0), "PineFar":(-13,5,0), "Fir":(-18,5,0), "FirFar":(-23,5,0),
+    "Buttress":(26,4,0), "Birch":(-7,13,0), "BirchFar":(-13,13,0), "Spruce":(0,13,0),
+    "SpruceFar":(5,13,0),"StonePine":(11,13,0),"StonePineFar":(18,13,0),
     "RedGate":(6,0,0), "BlueGate":(8,0,0), "Wand":(10,0,0),
     "Granite":(13,0,0), "Tower":(18,0,3), "Gondola":(22,0,4)
 }
