@@ -3,12 +3,19 @@
 export const CLASSIC = 7043
 export const TILE = 32
 export const PIPE_LIP = 15
+// Clear snow between the inner poles, excluding the two 1.54 m panels.
+export const GATE_WIDTH = 7.6
+const GATE_OFFSET = GATE_WIDTH / 2 + 0.77
 export const regions = [
   'Arlberg Pass',
-  'Shirakaba Woods',
+  'Niseko Woods',
   'Granite Cirque',
   'Glacier Park',
   'High Country',
+  'Vermont Ice',
+  'Summer Glacier',
+  'Windward Ridge',
+  'Mogul Fields',
 ]
 export const clamp = (v: number, low = 0, high = 1) =>
   Math.max(low, Math.min(high, v))
@@ -21,7 +28,12 @@ export const RESORT = 0,
   WOODS = 1,
   CIRQUE = 2,
   PARK = 3,
-  WILD = 4
+  WILD = 4,
+  ICE = 5,
+  SLUSH = 6,
+  WIND = 7,
+  BUMPS = 8
+const naturalAreas = [WILD, WOODS, ICE, SLUSH, WIND, BUMPS]
 export const LENGTH = 640
 export const BASIN = 768
 const cycle = 6 * LENGTH
@@ -30,10 +42,18 @@ const faceHeight = [11, 15, 9, 13]
 const priorDrop = [0, 11, 26, 35]
 const extraDescent = LENGTH * apronGrade + 48
 // Tile-local rendering stays close to the origin even many runs below the summit.
-export const BASE_GRADE = 0.38
+export const BASE_GRADE = 0.46
 export const SLOPE = BASE_GRADE + extraDescent / cycle
 
-export const trees = ['Pine', 'Fir', 'StonePine', 'Spruce', 'Birch'] as const
+export const trees = [
+  'Pine',
+  'Fir',
+  'StonePine',
+  'Spruce',
+  'Birch',
+  'Maple',
+  'FlagPine',
+] as const
 export function isTree(model: string) {
   return trees.some((species) => species === model)
 }
@@ -53,16 +73,26 @@ export type Prop = {
   stretch?: number
 }
 
+function sample(seed: number, x: number, d: number, salt: number) {
+  let n =
+    Math.imul(x, 374761393) ^
+    Math.imul(d, 668265263) ^
+    Math.imul(seed + salt, 1597334677)
+  n = Math.imul(n ^ (n >>> 13), 1274126177)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+
+// Shared by the generator, title screen and saved worlds.
+export function openingRegion(seed: number) {
+  if (seed === CLASSIC) return WILD
+  return naturalAreas[
+    Math.floor(sample(seed, 1, 73, 349) * naturalAreas.length)
+  ]
+}
+
 export type Mountain = ReturnType<typeof mountain>
 export function mountain(seed: number) {
-  function random(x: number, d: number, salt = 0) {
-    let n =
-      Math.imul(x, 374761393) ^
-      Math.imul(d, 668265263) ^
-      Math.imul(seed + salt, 1597334677)
-    n = Math.imul(n ^ (n >>> 13), 1274126177)
-    return ((n ^ (n >>> 16)) >>> 0) / 4294967296
-  }
+  const random = (x: number, d: number, salt = 0) => sample(seed, x, d, salt)
   function noise(x: number, d: number) {
     const i = Math.floor(x),
       j = Math.floor(d)
@@ -84,38 +114,63 @@ export function mountain(seed: number) {
   }
   const plans: { valley: number; block: number; areas: number[] }[] = []
   function kind(valley: number, row: number) {
-    if (row < 0) return WILD
+    // Continue the summit uphill beyond the spawn point. The boundary
+    // warp must never blend in a different biome under the first skis.
+    row = Math.max(0, row)
     const block = Math.floor(row / 6)
     const key = (valley & 7) + ((block & 3) << 3)
     let plan = plans[key]
     if (!plan || plan.valley !== valley || plan.block !== block) {
       const pick = (i: number) => random(valley, block, i + 961)
-      const forest = pick(7) < 0.62 ? WOODS : WILD
-      // The starting valley always has a backcountry approach and a
-      // chance to try every discipline. Shuffle the order on new worlds.
+      // Deal the six natural areas across two blocks, so extended runs
+      // always visit every surface and each one has a full valley to ski.
+      const pair = Math.floor(block / 2)
+      const order = naturalAreas.slice()
+      for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(random(valley, pair, 1110 + i) * (i + 1))
+        ;[order[i], order[j]] = [order[j], order[i]]
+      }
       const opening = valley === 0 && block === 0
-      const areas = opening
-        ? [WILD, WOODS, RESORT, forest, PARK]
-        : [
-            WILD,
-            WOODS,
-            pick(8) < 0.7 ? RESORT : forest,
-            forest,
-            pick(9) < 0.42 ? PARK : WILD,
-          ]
-      const keep = opening ? (seed === CLASSIC ? areas.length : 2) : 0
+      if (valley === 0 && pair === 0) {
+        const first = openingRegion(seed)
+        const move = (area: number, to: number) => {
+          const at = order.indexOf(area)
+          ;[order[to], order[at]] = [area, order[to]]
+        }
+        move(first, 0)
+        if (first !== WOODS) move(WOODS, 1)
+      }
+      const offset = (block % 2) * 3
+      const areas = [
+        order[offset],
+        order[offset + 1],
+        opening || pick(8) < 0.7 ? RESORT : order[(offset + 4) % 6],
+        order[offset + 2],
+        opening || pick(9) < 0.42 ? PARK : order[(offset + 5) % 6],
+      ]
+      const keep = block === 0 ? 1 : 0
       for (let i = areas.length - 1; i > keep; i--) {
         const j = keep + Math.floor(pick(i) * (i + 1 - keep))
-        const area = areas[j]
-        areas[j] = areas[i]
-        areas[i] = area
+        ;[areas[i], areas[j]] = [areas[j], areas[i]]
       }
+      // Retain the original route for saved runs on the classic seed.
+      if (valley === 0 && seed === CLASSIC && block === 0)
+        areas.splice(
+          0,
+          areas.length,
+          WILD,
+          WOODS,
+          RESORT,
+          pick(7) < 0.62 ? WOODS : WILD,
+          PARK,
+        )
+      if (valley === 0 && seed === CLASSIC && block === 1)
+        areas.splice(0, areas.length, ICE, WIND, SLUSH, RESORT, BUMPS)
       areas.splice(
         headwall(block),
         0,
         valley === 0 || pick(13) < 0.66 ? CIRQUE : WILD,
       )
-      if (block === 0 && !opening) areas[0] = pick(4) < 0.68 ? WOODS : WILD
       plan = plans[key] = { valley, block, areas }
     }
     return plan.areas[row % 6]
@@ -155,8 +210,6 @@ export function mountain(seed: number) {
   }
   function trail(x: number, d: number) {
     const lane = Math.round(x / 96)
-    const across = x - center(lane, d)
-    const gap = Math.abs(across)
     const col = valleyCoord(x, d),
       row = rowCoord(x, d) - 0.5
     const a = Math.round(col),
@@ -181,16 +234,53 @@ export function mountain(seed: number) {
       powder = amount(WOODS),
       cliffs = amount(CIRQUE)
     const wild = amount(WILD),
-      resort = amount(RESORT)
+      resort = amount(RESORT),
+      ice = amount(ICE),
+      slush = amount(SLUSH),
+      wind = amount(WIND),
+      bumps = amount(BUMPS)
+    // Spread just the race piste out across the hill. Keep the forest
+    // and rough edges beyond the outside panels, including on a traverse.
+    const section = Math.floor(d / LENGTH)
+    const distance = d - section * LENGTH
+    const courseWidth =
+      resort && raceLane(Math.round(lane / 8), section) === lane
+        ? smooth(5, 90, Math.min(distance, LENGTH - distance))
+        : 0
+    const across = x - mix(center(lane, d), lane * 96, courseWidth)
+    const gap = Math.abs(across)
     const width =
       14 +
-      park * 6 -
+      13 * courseWidth +
+      park * 6 +
+      slush * 6 +
+      wind * 3 +
+      bumps * 6 -
+      ice * 4 -
       powder * 9 -
       cliffs * 4 -
       wild * 5 +
       (3 + wild * 9) * (noise(lane * 15, d / 55) - 0.5)
     const groomed =
-      (resort + park) * (1 - smooth(width - 1.7, width + 0.6, gap))
+      Math.max(courseWidth, resort + park) *
+      (1 - smooth(width - 1.7, width + 0.6, gap))
+    // Stagger the crests between the troughs, leaving softer shoulders.
+    let hump = 0,
+      relief = 0
+    if (bumps > 0) {
+      const cross =
+        x + 3.1 * noise(x / 22 + 76, d / 23) + 0.51 * Math.sin(0.32 * d)
+      const along = d + 3.65 * noise(x / 17, d / 25 + 722)
+      hump = 0.5 + 0.5 * Math.cos(0.96 * cross) * Math.cos(0.69 * along)
+      const size =
+        (0.51 + 0.22 * noise(x / 9, d / 11)) * (1 - 0.81 * smooth(10, 22, gap))
+      relief = bumps * size * (hump * hump - 0.33)
+    }
+    if (wind > 0) {
+      const cross = x + 0.56 * d + 3.1 * noise(x / 16, d / 22)
+      relief +=
+        wind * (0.16 * Math.sin(0.98 * cross) + 0.074 * Math.sin(1.43 * cross))
+    }
     return {
       lane,
       gap,
@@ -202,6 +292,12 @@ export function mountain(seed: number) {
       powder,
       cliffs,
       wild,
+      ice,
+      slush,
+      wind,
+      bumps,
+      hump,
+      relief,
       resort,
       area,
     }
@@ -219,7 +315,14 @@ export function mountain(seed: number) {
       smooth(
         0.38,
         0.72,
-        traffic + 0.12 * resort - 0.21 * powder - 0.07 * cliffs,
+        traffic +
+          0.12 * resort -
+          0.21 * powder -
+          0.07 * cliffs +
+          0.25 * surface.ice +
+          0.22 * surface.bumps +
+          0.19 * surface.slush -
+          0.28 * surface.wind,
       ) *
       (1 - 0.59 * groomed) *
       (1 - 0.55 * park)
@@ -228,8 +331,42 @@ export function mountain(seed: number) {
       0.095,
       1,
     )
-    const depth = mix(loose, 0.018 + 0.135 * dust * dust, groomed)
-    return { depth, groomed, tracked, across, powder, pipe: surface.pipe }
+    // Actual grip varies within a biome. Ice is scraped clean along the
+    // travelled line. Water collects in the low, tracked snow on the glacier.
+    const ice =
+      surface.ice *
+      (0.25 +
+        0.75 *
+          smooth(
+            0.18,
+            0.78,
+            0.56 * traffic +
+              0.44 * (1 - drift) +
+              0.16 * (1 - smooth(6, 20, Math.abs(across))),
+          ))
+    const slush =
+      surface.slush *
+      (0.39 + 0.61 * smooth(0.25, 0.81, 0.56 * drift + 0.44 * traffic))
+    const wind = surface.wind
+    const bumps = surface.bumps
+    const cover = mix(loose, 0.018 + 0.135 * dust * dust, groomed)
+    const firm = mix(cover, 0.024 + 0.07 * dust, ice)
+    const wet = mix(firm, 0.21 + 0.14 * slush, surface.slush)
+    const depth = mix(wet, 0.066 + 0.35 * dust, wind)
+    return {
+      depth,
+      groomed,
+      tracked,
+      across,
+      powder,
+      pipe: surface.pipe,
+      ice,
+      slush,
+      wind,
+      bumps,
+      hump: surface.hump,
+      relief: surface.relief,
+    }
   }
 
   // Share the vertex spacing across a whole row, including bypass gullies.
@@ -262,9 +399,11 @@ export function mountain(seed: number) {
     const type = region(x, d)
     // Wind lips are wide, irregular rolls of snow. Only the park has
     // constructed kickers, flags or a halfpipe.
-    const natural = type === WILD
+    const natural = type === WILD || type === WIND
     const active =
-      (type === PARK || (natural && (first || random(lane, row, 1) > 0.76))) &&
+      (type === PARK ||
+        (natural &&
+          (first || random(lane, row, 1) > (type === WIND ? 0.58 : 0.76)))) &&
       region(x, d + 44) === type &&
       region(x, d - 19) === type
     const width = natural
@@ -376,7 +515,7 @@ export function mountain(seed: number) {
   // Blend the summit into the first roll. Anchor it to the real terrain
   // below so the initial pitch can't flatten out on an unlucky seed.
   const runIn = 40
-  const openingGrade = 0.45
+  const openingGrade = 0.515
   const summit: number = height(0, runIn) + openingGrade * runIn
   function height(x: number, d: number, surface = trail(x, d)) {
     const { lane, gap, groomed, pipe, powder, cliffs, wild } = surface
@@ -392,7 +531,8 @@ export function mountain(seed: number) {
       2.48 * Math.cos(d * 0.033) +
       0.54 * Math.sin(d * 0.056 + phase) +
       rolling * (1 - 0.89 * groomed) +
-      rough * (1 - 0.988 * groomed) +
+      rough *
+        (1 - 0.988 * groomed - 0.66 * surface.ice - 0.36 * surface.bumps) +
       bank *
         (1.65 + noise(x / 34, d / 46) * (3 + cliffs * 2 + powder)) *
         (1 - 0.8 * wild)
@@ -406,6 +546,17 @@ export function mountain(seed: number) {
       powder *
       (0.18 + 0.55 * bank) *
       smooth(0.34, 0.89, noise(x / 5 + 62, d / 6))
+    // Separate the short relief that the skier's knees absorb from
+    // the large-scale contour followed by the chase camera.
+    y += surface.relief
+    if (surface.wind > 0)
+      y += surface.wind * 4.8 * (noise(x / 38 + 72, d / 90) - 0.5)
+    if (surface.slush > 0)
+      y +=
+        surface.slush *
+        (6 * (noise(x / 62 + 200, d / 91) - 0.5) +
+          0.38 * (noise(x / 6, d / 14) - 0.5) +
+          1.8 * bank)
     // A curved transition rises all the way to the lip. Only the outer
     // deck flattens and feathers into the mountain.
     if (pipe > 0) {
@@ -445,33 +596,55 @@ export function mountain(seed: number) {
 
   // A race occupies one piste in a selected resort, never all the groomers.
   // Leave a free traverse on both sides of each arch.
-  function course(valley: number, row: number): Course | undefined {
+  function raceLane(valley: number, row: number) {
     const first = valley === 0 && row < 6
     if (
       kind(valley, row) !== RESORT ||
       (!first && random(valley, row, 220) > 0.45)
     )
       return
-    const start = row * LENGTH + 123 + Math.floor(random(valley, row, 224) * 28)
     const offset =
       seed === CLASSIC && first
         ? 0
         : Math.round((random(valley, row, 227) - 0.5) * 4)
+    return valley * 8 + offset
+  }
+  function course(valley: number, row: number): Course | undefined {
+    const lane = raceLane(valley, row)
+    if (lane === undefined) return
     return {
-      x: valley * BASIN + 96 * offset,
-      start,
-      finish: row * LENGTH + 504,
-      gates: 8 + Math.floor(3 * random(valley, row, 225)),
+      x: lane * 96,
+      start: row * LENGTH + 88 + Math.floor(18 * random(valley, row, 224)),
+      finish: row * LENGTH + 544 + Math.floor(14 * random(valley, row, 226)),
+      gates: 8 + Math.floor(2 * random(valley, row, 225)),
     }
   }
   function station(race: Course, index: number) {
+    if (index === 0) return { x: race.x, d: race.start }
+    if (index > race.gates) return { x: race.x, d: race.finish }
+    // Scale the fall-line spacing to our speeds. Vary it in groups of
+    // turns, then use the shorter adjacent interval to limit the offset.
     const lane = race.x / 96
-    const d = mix(race.start, race.finish, index / (race.gates + 1))
-    const bend =
-      index === 0 || index > race.gates
-        ? 0
-        : (index % 2 ? 1 : -1) * (3.75 + random(lane, index, 211) * 2)
-    return { x: center(lane, d) + bend, d }
+    const pick = (salt: number) => random(lane, race.start, salt)
+    const total = race.gates + 1
+    const step = (race.finish - race.start) / total
+    const phase = pick(202) * Math.PI * 2
+    const along = (i: number) => {
+      if (i === 0 || i === total) return i * step
+      const entry = i === 1 ? 0.055 : 0
+      const rhythm =
+        0.16 * Math.sin(1.52 * i + phase) + 0.13 * (pick(240 + i) - 0.5)
+      return (i + rhythm + entry) * step
+    }
+    const position = along(index)
+    const gap = Math.min(
+      position - along(index - 1),
+      along(index + 1) - position,
+    )
+    const side = (pick(203) < 0.5 ? 1 : -1) * (index % 2 ? 1 : -1)
+    const drift = 2.55 * Math.sin(index * 0.62 + phase)
+    const offset = 7.35 + smooth(34, 53, gap) * (3.3 + 2.1 * pick(270 + index))
+    return { x: race.x + drift + side * offset, d: race.start + position }
   }
 
   // One finite lift span per resort, anchored over the ungroomed dividers.
@@ -518,6 +691,8 @@ export function mountain(seed: number) {
         const d = b * 8 + 4 + (pick(2) - 0.5) * 3
         const t = trail(x, d)
         if (d < 43 && Math.abs(x) < 24 && d > -18) continue
+        // Give the first few seconds a clean landing corridor on every seed.
+        if (seed !== CLASSIC && d < 145 && Math.abs(x) < 6.5) continue
         if (t.gap < t.width + 2 + 2 * pick(3)) {
           // Low islands of krummholz and exposed rock give open bowls a
           // foreground. Leave the fall line and the wind lips unobstructed.
@@ -576,7 +751,11 @@ export function mountain(seed: number) {
           0.28 * t.powder -
           0.24 * t.cliffs -
           0.13 * t.park +
-          0.48 * (grove - 0.5)
+          0.48 * (grove - 0.5) +
+          0.13 * t.ice -
+          0.28 * t.slush -
+          0.24 * t.wind -
+          0.1 * t.bumps
         if (
           pick(4) > density ||
           (t.cliffs > 0.49 && (t.gap < 14 || Math.abs(x - 96 * t.lane) < 10))
@@ -585,12 +764,29 @@ export function mountain(seed: number) {
         const size = (0.58 + 0.67 * pick(6)) * (1 - 0.19 * t.wild)
         // Avoid planting trees on exposed vertical rock.
         if (Math.abs(height(x, d - 2) - height(x, d + 2)) > 4) continue
-        if (pick(5) < 0.045 + 0.85 * t.cliffs + 0.29 * t.wild) {
+        if (t.slush > 0.44) {
+          // Isolated fins of old blue ice stand above the sun-softened snow.
+          const ice = pick(5) < 0.63
+          const scale =
+            size * (ice ? 1.7 + 2.3 * pick(7) : 0.54 + 1.29 * pick(7))
+          add(
+            ice ? 'Serac' : 'Granite',
+            x,
+            d,
+            scale,
+            pick(8) * 6,
+            0.85,
+            ice ? 1.54 : 1,
+          )
+        } else if (
+          pick(5) <
+          0.045 + 0.85 * t.cliffs + 0.29 * t.wild + 0.64 * t.wind
+        ) {
           add(
             'Granite',
             x,
             d,
-            size * (0.76 + pick(7) * 1.37 + 1.7 * t.cliffs),
+            size * (0.76 + pick(7) * 1.37 + 1.7 * t.cliffs + 0.84 * t.wind),
             pick(8) * 6,
             0.78,
             0.96,
@@ -598,35 +794,45 @@ export function mountain(seed: number) {
         } else {
           const pickTree = pick(9) * 0.84 + noise(x / 20, d / 27) * 0.16
           const species =
-            t.powder > 0.5
-              ? pickTree < 0.45
-                ? 'Birch'
-                : pickTree < 0.55
-                  ? 'StonePine'
-                  : pickTree < 0.93
-                    ? 'Fir'
-                    : 'Pine'
-              : t.wild > 0.5
-                ? pickTree < 0.36
-                  ? 'StonePine'
-                  : pickTree < 0.73
-                    ? 'Fir'
-                    : 'Spruce'
-                : pickTree < 0.06
-                  ? 'Birch'
-                  : pickTree < 0.36
+            t.wind > 0.42
+              ? 'FlagPine'
+              : t.ice > 0.48
+                ? pickTree < 0.55
+                  ? 'Maple'
+                  : pickTree < 0.82
                     ? 'Spruce'
-                    : pickTree < 0.51
+                    : 'Birch'
+                : t.powder > 0.5
+                  ? pickTree < 0.45
+                    ? 'Birch'
+                    : pickTree < 0.55
                       ? 'StonePine'
-                      : pickTree < 0.82
-                        ? 'Pine'
-                        : 'Fir'
+                      : pickTree < 0.93
+                        ? 'Fir'
+                        : 'Pine'
+                  : t.wild > 0.5
+                    ? pickTree < 0.36
+                      ? 'StonePine'
+                      : pickTree < 0.73
+                        ? 'Fir'
+                        : 'Spruce'
+                    : pickTree < 0.06
+                      ? 'Birch'
+                      : pickTree < 0.36
+                        ? 'Spruce'
+                        : pickTree < 0.51
+                          ? 'StonePine'
+                          : pickTree < 0.82
+                            ? 'Pine'
+                            : 'Fir'
           add(
             species,
             x,
             d,
             size,
-            pick(8) * Math.PI * 2,
+            species === 'FlagPine'
+              ? (sunlight.side < 0 ? Math.PI : 0) + (pick(8) - 0.5) * 0.93
+              : pick(8) * Math.PI * 2,
             species === 'Birch' ? 0.18 : 0.28,
             9,
           )
@@ -634,11 +840,83 @@ export function mountain(seed: number) {
           p.stretch = 0.78 + pick(10) * 0.57
           p.top *=
             p.stretch *
-            (species === 'Spruce' ? 1.32 : species === 'StonePine' ? 0.86 : 1)
+            (species === 'Spruce'
+              ? 1.32
+              : species === 'StonePine'
+                ? 0.86
+                : species === 'FlagPine'
+                  ? 0.58
+                  : 1)
         }
       }
     // An open saddle with two uneven clusters, never a funnel or gate.
-    if (tx === 0 && td === 0) {
+    if (tx === 0 && td === 0 && seed !== CLASSIC) {
+      const area = openingRegion(seed)
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 6; i++) {
+          const r = (k: number) => random(side, i, 1271 + k)
+          const d = 3.5 + 6.7 * i + 2.6 * r(0)
+          const x = side * (9.8 + 10 * r(1))
+          const spin = 6.28 * r(2)
+          if (area === SLUSH) {
+            if (i % 2 === 0)
+              add('Serac', x, d, 1.8 + 2.3 * r(3), spin, 0.85, 1.54)
+            else if (r(4) > 0.29)
+              add('Granite', x, d, 0.69 + 0.94 * r(3), spin, 0.83, 1)
+          } else if (area === WIND) {
+            if (i === 0 || i === 4)
+              add(
+                'FlagPine',
+                x,
+                d,
+                0.87 + 0.32 * r(3),
+                sunlight.side < 0 ? Math.PI : 0,
+                0.26,
+                5,
+              )
+            else if (i !== 3)
+              add('Granite', x, d, 0.72 + 1.9 * r(4), spin, 0.82, 1)
+          } else if (area === BUMPS) {
+            if (i % 2 === 0)
+              add(
+                i === 0 ? 'Pine' : 'Spruce',
+                x + side * 4,
+                d,
+                0.82 + 0.23 * r(4),
+                spin,
+                0.26,
+                10,
+              )
+          } else {
+            const tree =
+              area === WOODS
+                ? i % 3 === 1
+                  ? 'Birch'
+                  : 'Fir'
+                : area === ICE
+                  ? i % 3 === 2
+                    ? 'Spruce'
+                    : 'Maple'
+                  : i % 3 === 0
+                    ? 'StonePine'
+                    : 'Pine'
+            if (area === WILD && i % 2 === 0)
+              add('Granite', x, d, 0.7 + 1.4 * r(3), spin, 0.8, 1)
+            else
+              add(
+                tree,
+                x,
+                d,
+                0.74 + 0.49 * r(4),
+                spin,
+                0.25,
+                tree === 'Spruce' ? 11 : 9,
+              )
+          }
+        }
+      }
+    }
+    if (tx === 0 && td === 0 && seed === CLASSIC) {
       for (const [x, d, s, k] of [
         [-12, 5, 1.11, 1],
         [-16, 11, 1.18, 3],
@@ -724,7 +1002,7 @@ export function mountain(seed: number) {
             props[props.length - 1].course = race
           } else
             for (const s of [-1, 1]) {
-              add(i % 2 ? 'RedGate' : 'BlueGate', x + s * 5.8, d)
+              add(i % 2 ? 'RedGate' : 'BlueGate', x + s * GATE_OFFSET, d)
               const gate = props[props.length - 1]
               gate.course = race
               gate.gateX = x

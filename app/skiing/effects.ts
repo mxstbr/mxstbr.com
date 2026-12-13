@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { clamp, mix, smooth, type Mountain } from './mountain'
 import type { Run } from './physics'
+import { powderWake } from './powder'
 
 // A low, soft contact shadow stays beneath the skier even across a long jump.
 function shadow() {
@@ -35,11 +36,9 @@ const tracks = 64
 const powder = 520
 const flakes = 1120
 const crystals = 384
-export function effects(
-  scene: T.Scene,
-  { height, random }: Mountain,
-  grain: T.Texture,
-) {
+export function effects(scene: T.Scene, mountain: Mountain, grain: T.Texture) {
+  const { height, random } = mountain
+  const wake = powderWake(scene, grain, mountain)
   const contact = shadow()
   // Twin ribbons trace the actual width and arcs of the skis. Split the
   // strip at each takeoff instead of leaving marks across a gap.
@@ -79,6 +78,18 @@ export function effects(
           float trough=1.-smoothstep(.03,.83,abs(x+.16));
           vec3 color=mix(vec3(.225,.395,.587),vec3(.994,.999,1.),bank);
           float val=(.13+.33*depth)*trough+bank*(.13+.34*depth);
+          // The two furrows merge in deep snow. Break up the piled
+          // edges on the snow's world grid so they stay put in a turn.
+          float deep=smoothstep(.32,.81,depth);
+          if(deep>0.){
+            float chunk=texture2D(grain,snow*vec2(.078,.041)).r;
+            float edge=abs(v.w)+.32*(chunk-.5);
+            float pile=1.-smoothstep(.03,.235,abs(edge-.76));
+            float trench=1.-smoothstep(.18,.75,edge);
+            vec3 powder=mix(vec3(.28,.45,.69),vec3(.99,.997,1.),pile);
+            color=mix(color,powder,deep*.83);
+            val=mix(val,(.23+.18*chunk)*trench+(.36+.45*chunk)*pile,deep);
+          }
           if(v.z>0.){
             float churn=texture2D(grain,snow*.03125).r;
             float rim=abs(v.w)+.23*(churn-.5);
@@ -171,7 +182,8 @@ export function effects(
     size: random(i, 22),
   }))
   let cursor = 0,
-    emission = 0
+    emission = 0,
+    blown = 0
   let previous: Run | undefined
   let lastX = 0,
     lastD = 0
@@ -182,8 +194,10 @@ export function effects(
     intro: number,
     screen: number,
   ) {
-    const { depth, groomed, powder: forest } = p.snow
+    const { depth, groomed, powder: forest, ice, slush, wind } = p.snow
+    blown += dt * wind * 11 * p.mountain.sunlight.side
     const { skid, snowImpact } = p
+    wake(p, dt)
     const slide = (p.fall?.side ?? 0) * skid
     const gap = p.airborne ? p.y - height(p.x, p.d) : 0
     contact.position.y = 0.055 - gap
@@ -214,7 +228,7 @@ export function effects(
       const width = mix(
         0.077 +
           0.084 * depth +
-          0.02 * p.turnLoad +
+          (0.02 + 0.073 * p.float) * p.turnLoad +
           0.055 * p.braking -
           0.028 * groomed,
         0.45,
@@ -224,7 +238,9 @@ export function effects(
       for (const sideOfSki of [-1, 1]) {
         for (const edge of [-1, 1]) {
           const offset =
-            sideOfSki * mix(p.stance, 0.45, skid) + 0.17 * slide + width * edge
+            sideOfSki * mix(p.stance, 0.45, skid) +
+            0.17 * slide +
+            width * edge * (1 - 0.56 * sideOfSki * p.turn * p.float)
           const x = p.x + offset * forward,
             d = p.d - offset * side
           row.points[n++] = x
@@ -281,6 +297,7 @@ export function effects(
       // billows, starting up at the shovels when the skis are submerged.
       emission +=
         dt *
+        (1 - 0.58 * ice) *
         (22 +
           force * (282 + depth * 525 - 123 * groomed) +
           174 * depth +
@@ -291,7 +308,7 @@ export function effects(
         const s = cursor % 2 ? 1 : -1
         const lateral =
           s * (0.65 + Math.random() * force * 2.8) -
-          p.turn * (3 + Math.random() * 4) +
+          p.turn * (3.8 + Math.random() * (4 + 7 * p.float)) +
           s * (skid + 3.1 * snowImpact)
         const offset = (p.stance + 0.05 + 0.31 * skid) * s + slide * 0.17
         const along =
@@ -300,16 +317,18 @@ export function effects(
         dot.d = p.d - side * offset + forward * along
         dot.y = p.y + 0.077 + Math.sin(p.pitch) * along
         const pace = p.speed * (0.09 + depth * 0.24)
-        dot.vx = lateral * forward + side * pace
+        dot.vx =
+          lateral * forward + side * pace + 4 * wind * p.mountain.sunlight.side
         dot.vd = -lateral * side + forward * pace
         dot.vy =
           Math.random() *
-          (0.79 + force * (4.6 + depth * 4.7 - groomed * 1.41) + 2.1 * depth) *
-          (1 - 0.59 * skid + 0.22 * snowImpact)
+          (0.79 + force * (4.6 + depth * 7.8 - groomed * 1.75) + 2.1 * depth) *
+          (1 - 0.59 * skid + 0.22 * snowImpact - 0.33 * slush - 0.28 * ice)
         dot.size =
-          Math.random() > 0.22 + 0.32 * depth - 0.13 * groomed
+          Math.random() > 0.17 + 0.13 * depth - 0.11 * groomed
             ? Math.random() * (0.063 + 0.041 * depth) + 0.018
-            : 0.18 + force * 0.22 + depth * 0.35
+            : 0.17 + force * 0.18 + depth * 0.23
+        dot.size *= 1 - 0.39 * ice + 0.24 * slush
         dot.life = 1
       }
     }
@@ -334,12 +353,13 @@ export function effects(
       )
     }
     const wrap = (n: number, len: number) => n - Math.floor(n / len) * len
-    const falling = forest > 0 ? flakes : 385
+    const flurry = forest + 0.66 * wind
+    const falling = flurry > 0 ? flakes : 385
     for (let i = 0; i < falling; i++) {
       const dot = snowfall[i]
       pos.setXYZ(
         active,
-        wrap(dot.x + time * dot.vx - p.x, 36) - 18,
+        wrap(dot.x + (time + blown) * dot.vx - p.x, 36) - 18,
         wrap(dot.y - time * dot.vy - p.y, 17) - 7,
         6 - wrap(dot.d - p.d, 30),
       )
@@ -347,8 +367,9 @@ export function effects(
         active++,
         0.018 + (0.051 + 0.025 * forest) * dot.size,
         i < 385
-          ? 0.22 + 0.62 * intro + 0.47 * forest + 0.14 * p.rush
-          : 0.89 * forest,
+          ? (0.22 + 0.62 * intro + 0.47 * flurry + 0.14 * p.rush) *
+              (1 - smooth(0.01, 0.38, slush))
+          : 0.89 * flurry,
       )
     }
     // Sparse, windblown ice close to the lens gives open snowfields a

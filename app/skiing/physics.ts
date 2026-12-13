@@ -6,13 +6,15 @@ import {
   type Mountain,
   type Prop,
   BASE_GRADE,
+  GATE_WIDTH,
   PIPE_LIP,
   WILD,
   PARK,
 } from './mountain'
+import { Rotation } from './rotation'
 
 export const MAX_YAW = 1.06
-export const MAX_SPEED = 48
+export const MAX_SPEED = 51
 // Distance and speed are scaled for the short runs between features.
 const DOWNHILL_GRAVITY = 36
 const GRAVITY = 16.8
@@ -21,8 +23,7 @@ const PARK_GRAVITY = 32
 export const controls = () => ({
   steer: 0,
   tap: 0,
-  tuck: false,
-  brake: false,
+  pace: 0,
   jump: false,
   spin: false,
   flip: false,
@@ -38,6 +39,7 @@ export class Run {
   snow: ReturnType<Mountain['snow']>
   constructor(readonly mountain: Mountain) {
     this.snow = mountain.snow(0, 0)
+    this.area = mountain.region(0, 0)
     this.y = mountain.height(0, 0)
   }
   distance = 0
@@ -51,6 +53,20 @@ export class Run {
   compression = 0
   turnLoad = 0
   private edge = 0
+  // An edge stores energy while it bends through the turn.
+  private edgeSide = 0
+  private edgeAngle = 0
+  private edgeTime = 0
+  private edgeLoad = 0
+  private spring = 0
+  private springTime = 0
+  flex = 0
+  rebound = 0
+  carve = 0
+  float = 0
+  wobble = 0
+  chatter = 0
+  private weave = 0
   rush = 0
   lean = 0
   release = 0
@@ -59,7 +75,6 @@ export class Run {
   private leanSpeed = 0
   private lastSteer = 0
   private swing = 0
-  private queuedTime = 0
   private pulse = 0
   private pulseTime = 0
   private lastGrade = BASE_GRADE
@@ -78,19 +93,14 @@ export class Run {
     age: number
     time: number
   }
-  private landingRotation = 0
-  private settling = 0
   impact = 0
   landingBend = 0
-  spin = 0
-  flip = 0
-  spinDirection = 1
-  tricks: string[] = []
+  readonly rotation = new Rotation()
   popup = ''
   popupTime = 0
   nextGate = -1
   area = WILD
-  race?: { course: Course; elapsed: number; hits: number }
+  race?: { course: Course; elapsed: number; hits: number; missed: boolean }
   private lastObstacle?: Prop
   private jumpTimer = 0
   private popTimer = 0
@@ -105,7 +115,6 @@ export class Run {
     to: number
     drift: number
   }
-  private queued = ''
   private floorSpeed = -BASE_GRADE * this.speed
 
   get crash() {
@@ -124,15 +133,24 @@ export class Run {
     return smooth(0.125, 0.2, t) * (1 - smooth(0.2, 0.31, t))
   }
 
+  get bend() {
+    return this.flex + this.spring * (1 - smooth(0, 0.29, this.springTime))
+  }
+
   get crouch() {
     return mix(0.72 * this.rush, 1, this.tuck)
+  }
+
+  // The lens follows the intended line while the skis hunt for an edge.
+  get heading() {
+    return this.yaw - this.weave
   }
 
   get stance() {
     return (
       0.153 -
       0.039 * this.snow.depth +
-      0.032 * this.turnLoad +
+      (0.032 + 0.043 * this.carve - 0.023 * this.float) * this.turnLoad +
       0.079 * this.braking -
       0.041 * this.crouch -
       0.026 * this.hang
@@ -146,7 +164,7 @@ export class Run {
 
   step(dt: number, input: Controls, near: Prop[]) {
     const { height, region, atKicker } = this.mountain
-    const { groomed, depth, tracked } = this.snow
+    const { groomed, depth, tracked, ice, slush, wind, bumps, hump } = this.snow
     // Contact with an obstacle and contact with the snow can be several
     // seconds apart. Only the latter starts the slide and the recovery.
     const fall = this.fall
@@ -185,34 +203,85 @@ export class Run {
     // along an arc. A quick tap trims the line, a long press traverses.
     const speed = clamp(this.speed / 40)
     const fast = smooth(24, 44, this.speed)
-    this.braking = damp(this.braking, input.brake ? steering : 0, 10, dt)
-    this.tuck = damp(
-      this.tuck,
-      input.tuck && !input.brake ? steering : 0,
-      6,
+    const pace = this.airborne ? 0 : input.pace * steering
+    this.braking = damp(this.braking, clamp(-pace), 10, dt)
+    this.tuck = damp(this.tuck, clamp(pace), 6, dt)
+    // Ease pressure through a surface change rather than switching the
+    // steering response at the groomer boundary.
+    this.carve = damp(this.carve, groomed * (1 - 0.66 * depth), 10, dt)
+    this.float = damp(
+      this.float,
+      smooth(0.25, 0.94, depth) * (1 - slush),
+      9,
       dt,
     )
-    const reversing = control * this.yaw < 0
+    const { carve, float, heading } = this
+    const reversing = control * heading < 0
     const grip =
-      1.81 -
+      1.83 -
       speed ** 2 * 0.67 +
       this.braking * 0.46 -
       0.075 * this.tuck +
-      0.12 * groomed -
-      0.12 * depth
+      0.54 * carve -
+      0.22 * float +
+      0.07 * tracked -
+      0.48 * ice -
+      0.21 * slush +
+      0.11 * bumps
     // Open the radius at speed. Coming off an edge should describe a
     // second arc, including when swapping straight from left to right.
-    const arc = reversing ? 1 : 1 - (this.yaw / MAX_YAW) ** 2
-    const releaseRate = 1.68 - 0.42 * speed
-    const centre = clamp(this.yaw * 4.8, -releaseRate, releaseRate)
+    const arc = reversing ? 1 : 1 - (heading / MAX_YAW) ** 2
+    const releaseRate =
+      1.68 - 0.42 * speed + 0.3 * carve - 0.15 * float - 0.37 * ice
+    const centre = clamp(
+      heading * (4.8 + 1.32 * carve - 0.84 * float - 1.75 * ice),
+      -releaseRate,
+      releaseRate,
+    )
     const targetRate = control * grip * arc - (1 - Math.abs(control)) * centre
-    const rate = this.airborne ? 0.22 * control : targetRate
+    const rate = this.airborne ? 0 : targetRate
     this.yawRate = damp(
       this.yawRate,
       rate + deflect,
-      this.airborne ? 14 : 15.5,
+      this.airborne
+        ? 14
+        : 15.5 + 8.5 * carve - 7.2 * float - 6.1 * ice - 4 * slush,
       dt,
     )
+    // A very fast, flat ski wanders. Use distance, not frame noise, so
+    // the same snow gives the same small corrections at any frame rate.
+    const loose =
+      this.airborne || fall
+        ? 0
+        : smooth(
+            36 - 1.8 * tracked - 4.5 * ice - 2.6 * wind,
+            46 - 3 * ice,
+            this.speed,
+          ) *
+          (1 -
+            smooth(
+              0.05,
+              0.45,
+              Math.abs(control) + Math.abs(heading) + this.braking,
+            ))
+    this.wobble = damp(this.wobble, loose, loose > this.wobble ? 1.42 : 9, dt)
+    const s = this.distance
+    this.chatter =
+      (this.wobble + 0.19 * ice * this.turnLoad + 0.11 * wind) *
+      (0.62 * Math.sin(s * 0.51) + 0.38 * Math.sin(s * 0.88 + 1))
+    this.weave = this.airborne
+      ? 0
+      : this.wobble *
+        (0.051 * Math.sin(s * 0.135) +
+          0.023 * Math.sin(s * 0.26 + 1.5) +
+          0.012 * Math.sin(s * 0.414))
+    if (wind && !this.airborne && !fall)
+      this.weave +=
+        wind *
+        0.032 *
+        Math.sin(0.085 * this.d + 0.017 * this.x) *
+        smooth(10, 32, this.speed) *
+        (1 - 0.8 * this.turnLoad)
     if (this.wallFlight) {
       const wall = this.wallFlight
       const t = (this.airTime + dt) / wall.duration
@@ -226,7 +295,11 @@ export class Run {
       this.yawRate = (yaw - this.yaw) / dt
       this.yaw = yaw
     } else {
-      this.yaw = clamp(this.yaw + dt * this.yawRate, -MAX_YAW, MAX_YAW)
+      this.yaw = clamp(
+        (this.airborne ? this.yaw : heading + this.weave) + dt * this.yawRate,
+        -MAX_YAW,
+        MAX_YAW,
+      )
     }
     const pressure = clamp(
       control * 0.44 +
@@ -235,7 +308,12 @@ export class Run {
       -1,
       1,
     )
-    this.turn = damp(this.turn, pressure, this.airborne ? 6 : 13, dt)
+    this.turn = damp(
+      this.turn,
+      pressure,
+      this.airborne ? 6 : 13 + 5 * carve - 2.5 * float,
+      dt,
+    )
     this.slip = damp(
       this.slip,
       this.airborne
@@ -243,18 +321,28 @@ export class Run {
         : this.yawRate *
             (0.039 +
               this.braking * 0.07 +
-              0.035 * depth -
-              0.016 * groomed +
-              0.014 * tracked),
+              0.09 * float -
+              0.029 * carve +
+              0.014 * tracked +
+              0.19 * ice +
+              0.034 * slush),
       14,
       dt,
     )
     this.turnLoad = damp(this.turnLoad, Math.abs(this.turn), 11, dt)
 
+    this.loadEdge(control, dt)
     // Keep the centre of mass moving through edge changes. The critically
     // damped response gives the feet a head start, with no pendulum bounce.
-    const goal = this.airborne ? 0 : clamp(this.turn * 1.08, -1, 1)
-    const omega = 20
+    const goal = this.airborne
+      ? 0
+      : clamp(
+          this.turn * (1.08 + 0.11 * carve - 0.19 * float - 0.16 * ice) +
+            this.weave * 3.05,
+          -1,
+          1,
+        )
+    const omega = 20 + 3 * carve - 4.2 * float
     const diff = this.lean - goal
     const bend = this.leanSpeed + omega * diff
     const decay = Math.exp(-omega * dt)
@@ -294,17 +382,36 @@ export class Run {
       // drag. It cannot power the skis up a ramp or across flat snow.
       const pull = (DOWNHILL_GRAVITY * grade) / (1 + grade * grade)
       const air =
-        0.00565 - 0.00145 * this.tuck + 0.0028 * smooth(43, 49, this.speed)
-      const snow = 0.96 - 0.64 * groomed + depth * (1.25 + 0.075 * this.speed)
+        0.00565 - 0.00145 * this.tuck + 0.0028 * smooth(45, 54, this.speed)
+      const snow =
+        0.96 -
+        0.64 * groomed +
+        depth * (1.25 + 0.075 * this.speed) -
+        0.71 * ice +
+        slush * (1.65 + 0.115 * this.speed) +
+        bumps * (0.45 + 2.7 * hump * hump)
+      // As the ski straightens, the rider unweights it for the edge change.
+      const unload = this.rebound * smooth(0.05, 0.32, grade)
       const scrub =
-        (0.013 + 0.011 * fast + 0.002 * depth - 0.0015 * groomed) *
-          this.edge ** 2 +
-        0.009 * side ** 2
+        (0.0094 +
+          0.0066 * fast +
+          0.0009 * depth -
+          0.0027 * carve +
+          0.0031 * slush -
+          0.0031 * ice) *
+          this.edge ** 2 *
+          (1 - 0.58 * unload) +
+        0.0058 * side ** 2
+      const rebound =
+        unload *
+        (14 + 2.5 * carve - 4 * float - 6 * slush - 9 * ice) *
+        (1 - 0.15 * smooth(36, 50, this.speed))
       const acceleration =
-        pull -
+        pull +
+        rebound -
         snow -
         (air + 0.0028 * depth + scrub) * this.speed ** 2 -
-        this.braking * 23
+        this.braking * (23 - 9.8 * ice + 3.2 * slush)
       this.speed = clamp(
         this.speed + acceleration * dt * (0.5 + 0.5 * steering),
         4,
@@ -336,6 +443,7 @@ export class Run {
       const manual = loaded ? this.popTimer <= 0 : pop
       const ledge =
         !park &&
+        bumps < 0.3 &&
         rawGrade > 1.12 &&
         ground - height(this.x + side * travel, this.d + forward * travel) >
           travel * 1.06
@@ -351,6 +459,7 @@ export class Run {
       ) {
         this.popTimer = 0
         this.airborne = true
+        this.rotation.launch(input, manual || loaded || pop)
         this.airGravity = GRAVITY
         if (lip) {
           // Start the ballistic arc at the intersection, then integrate
@@ -373,7 +482,7 @@ export class Run {
         }
         this.airTime = 0
         this.jumpTimer = 0.38
-      } else if (park || rawGrade <= 1.12) {
+      } else if (park || bumps > 0.3 || rawGrade <= 1.12) {
         this.floorSpeed = damp(this.floorSpeed, -grade * this.speed, 17, dt)
       }
     }
@@ -386,13 +495,7 @@ export class Run {
       4.2,
       dt,
     )
-    this.queuedTime -= dt
-    if (this.queuedTime <= 0) this.queued = ''
-    if (!this.fall && (input.spin || input.flip)) {
-      this.queued = input.flip ? 'flip' : 'spin'
-      this.queuedTime = this.airborne ? 0.5 : Math.max(this.popTimer, 0.235)
-    }
-    input.jump = input.spin = input.flip = false
+    input.jump = false
     const prevX = this.x,
       prevD = this.d
     const wall = this.wallFlight
@@ -421,22 +524,7 @@ export class Run {
       this.hang = damp(this.hang, landing ? 0.12 : 1, landing ? 11 : 8, dt)
       this.y += flightTime * (this.vy - 0.5 * this.airGravity * flightTime)
       this.vy -= this.airGravity * flightTime
-      if (this.queued && !this.spin && !this.flip) {
-        this.spinDirection = this.turn < 0 ? -1 : 1
-        if (this.queued === 'flip') this.flip = 0.001
-        else this.spin = 0.001
-        this.queued = ''
-      }
-      if (this.spin || this.flip) {
-        const spinning = !!this.spin
-        const progress =
-          (spinning ? this.spin : this.flip) + dt * (spinning ? 1.58 : 1.37)
-        if (progress >= 1) {
-          if (!this.fall) this.tricks.push(spinning ? '360°' : 'Backflip')
-          this.spin = this.flip = 0
-        } else if (spinning) this.spin = progress
-        else this.flip = progress
-      }
+      if (!fall) this.rotation.step(flightTime, input)
       if (this.y <= floor) {
         this.impact = clamp((-this.vy - grade * this.speed) / 17, 0.2, 1)
         this.y = floor
@@ -445,44 +533,25 @@ export class Run {
         this.lastGrade = grade
         this.floorSpeed = -this.speed * grade
         this.jumpTimer = 0.2
-        const rotation = this.flip || this.spin
-        if (this.fall || (rotation > 0.12 && rotation < 0.77)) {
-          if (!this.fall) this.wipeout(this.spinDirection)
-          else if (this.fall.time === 0)
-            this.fall.tumble = Math.sin(rotation * Math.PI)
+        const rotation = this.rotation
+        rotation.contact()
+        if (this.fall || !rotation.aligned) {
+          if (!this.fall) this.wipeout(rotation.spin || this.yaw || 1)
+          else if (this.fall.time === 0) this.fall.tumble = rotation.tumble
           this.impact = 1
         } else if (this.airTime > 0.23) {
-          if (rotation >= 0.77)
-            this.tricks.push(this.flip ? 'Backflip' : '360°')
           const bonus =
-            Math.round(this.airTime * 50) + this.tricks.length ** 2 * 200
+            Math.round(this.airTime * 50) + rotation.turns ** 2 * 200
           this.points += bonus
           this.announce(
-            (this.tricks.join(' + ') || this.airTime.toFixed(1) + 's air') +
+            (rotation.trick || this.airTime.toFixed(1) + 's air') +
               '  +' +
               bonus,
           )
         }
-        this.tricks.length = 0
-        this.queued = ''
-        // Keep the actual orientation on the frame of contact. Unwind a
-        // shallow attempt, or carry a committed rotation through the fall.
-        this.landingRotation = rotation
-        this.settling = 0
       }
     } else {
-      if (this.spin || this.flip) {
-        const amount = this.landingRotation
-        const committed = amount > 0.36
-        const arc = committed ? 1 - amount : amount
-        this.settling += dt / (this.fall ? 0.108 + 0.45 * arc : 0.145)
-        const settle = committed
-          ? mix(amount, 1, this.settling)
-          : amount * (1 - smooth(0, 1, this.settling))
-        if (this.settling >= 1) this.spin = this.flip = 0
-        else if (this.spin) this.spin = settle
-        else this.flip = settle
-      }
+      this.rotation.settle(dt, !!this.fall)
       this.hang = damp(this.hang, 0, 10, dt)
       this.y = floor
     }
@@ -491,7 +560,7 @@ export class Run {
       this.airborne
         ? clamp(Math.atan2(this.vy, this.speed), -0.56, 0.38)
         : -Math.atan(mix(grade, this.lastGrade, 0.26)),
-      this.airborne ? 6 : 19,
+      this.airborne ? 6 : 19 - 11 * bumps - 5 * wind,
       dt,
     )
     const slope =
@@ -503,7 +572,7 @@ export class Run {
       this.airborne
         ? 0
         : clamp(Math.atan(slope * Math.cos(this.pitch)), -0.64, 0.64),
-      14,
+      14 - 7 * bumps,
       dt,
     )
     if (this.race) this.race.elapsed += dt
@@ -527,18 +596,17 @@ export class Run {
         )
       }
       const race = p.course
-      if (
-        !race ||
-        this.crash ||
-        p.d <= prevD ||
-        p.d > this.d ||
-        this.y - p.y >= 3
-      )
-        continue
+      if (!race || p.d <= prevD || p.d > this.d) continue
       const crossing = (p.d - prevD) / (this.d - prevD)
       const offset = Math.abs(mix(prevX, this.x, crossing) - (p.gateX ?? p.x))
-      if (p.model === 'Start' && offset < 6.85) {
-        this.race = { course: race, elapsed: dt * (1 - crossing), hits: 0 }
+      const valid = !this.crash && this.y - p.y < 3
+      if (p.model === 'Start' && valid && offset < 6.85) {
+        this.race = {
+          course: race,
+          elapsed: dt * (1 - crossing),
+          hits: 0,
+          missed: false,
+        }
         this.announce('Race on')
         continue
       }
@@ -549,24 +617,28 @@ export class Run {
         active.course.start !== race.start
       )
         continue
-      if (p.model === 'Finish' && offset < 6.85) {
+      if (p.model === 'Finish' && valid && offset < 6.85) {
         const seconds = active.elapsed - dt * (1 - crossing)
         const clean = active.hits === race.gates
         if (clean) this.points += 500
         this.announce(
-          (clean ? 'Perfect +500' : active.hits + '/' + race.gates + ' gates') +
-            ' · ' +
-            seconds.toFixed(2) +
-            's',
+          clean
+            ? 'Perfect +500 · ' + seconds.toFixed(2) + 's'
+            : active.hits + '/' + race.gates + ' gates · DNF',
         )
         this.popupTime = 2.6
         this.race = undefined
-      } else if (p.gateX !== undefined && p.d > this.nextGate && offset < 5) {
+      } else if (p.gateX !== undefined && p.d > this.nextGate) {
         this.nextGate = p.d
+        if (!valid || offset + this.stance > GATE_WIDTH / 2) {
+          active.missed = true
+          if (!this.crash) this.announce('Gate missed')
+          continue
+        }
         active.hits++
         this.gates++
         this.points += 100
-        this.announce('Gate  +100')
+        this.announce('Gate ' + active.hits + '  +100')
       }
     }
     if (
@@ -579,6 +651,52 @@ export class Run {
     }
     this.area = region(this.x, this.d)
     this.snow = this.mountain.snow(this.x, this.d)
+  }
+
+  private loadEdge(control: number, dt: number) {
+    if (this.airborne || this.fall || this.braking > 0.25) {
+      this.edgeSide =
+        this.edgeAngle =
+        this.edgeTime =
+        this.edgeLoad =
+        this.flex =
+          0
+      this.rebound = this.spring = 0
+      return
+    }
+
+    // Follow the actual arc under load. A short tap can't bend the ski,
+    // and holding the traverse too long washes the pressure away.
+    const side = Math.abs(control) > 0.21 ? Math.sign(control) : 0
+    if (side !== this.edgeSide) {
+      if (this.edgeSide && this.flex > 0) {
+        this.spring = this.flex
+        this.springTime = 0
+      }
+      this.edgeTime = this.edgeAngle = this.edgeLoad = this.flex = 0
+      this.edgeSide = side
+    }
+    if (side) {
+      this.edgeTime += dt
+      this.edgeAngle += Math.max(0, this.yawRate * side) * dt
+      this.edgeLoad = Math.max(this.edgeLoad, this.turnLoad)
+      const arc = this.edgeAngle
+      const length = this.edgeTime
+      this.flex =
+        smooth(0.27, 0.69, arc) *
+        (1 - smooth(0.96, 1.48, arc)) *
+        smooth(0.18, 0.38, length) *
+        (1 - smooth(0.7 + 0.08 * this.float, 1.13 + 0.1 * this.float, length)) *
+        smooth(0.36, 0.8, this.edgeLoad) *
+        smooth(0.04, 0.34, this.heading * side) *
+        smooth(8, 21, this.speed) *
+        (1 - 0.56 * this.snow.ice - 0.27 * this.snow.slush)
+    }
+    // Extend into the next arc. A deeper surface spreads the return
+    // over more of the transition and absorbs some of the stored force.
+    this.springTime += dt / (0.31 + 0.08 * this.float)
+    const t = this.springTime
+    this.rebound = this.spring * smooth(0, 0.29, t) * (1 - smooth(0.3, 1, t))
   }
 
   private nextLip(seconds: number, side: number, forward: number) {
@@ -625,9 +743,7 @@ export class Run {
 
   private wipeout(direction: number) {
     const strength = smooth(6, 38, this.speed)
-    const tumble = this.airborne
-      ? 0
-      : Math.sin((this.flip || this.spin) * Math.PI)
+    const tumble = this.airborne ? 0 : this.rotation.tumble
     this.fall = {
       side: Math.sign(direction),
       strength,
@@ -636,9 +752,7 @@ export class Run {
       age: 0,
       time: 0,
     }
-    this.queued = ''
     this.popTimer = 0
-    this.tricks.length = 0
     this.impact = 1
     this.announce('Wipeout')
   }

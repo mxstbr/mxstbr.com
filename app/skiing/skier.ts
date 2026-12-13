@@ -153,37 +153,55 @@ export function athlete(models: T.Group) {
     const sweep = smooth(0.19, 0.61, t)
     const push = smooth(0.43, 0.65, t) * (1 - smooth(0.68, 0.92, t))
     const depth = p.snow.depth * (1 - intro) * (1 - hang)
-    const sink = depth ** 1.45 * (0.116 - 0.037 * speed)
-    const tuck = p.crouch * (1 - hang)
-    const edge = p.turn * (1 - hang) * (0.7 + 0.3 * speed)
+    const skiing = (1 - hang) * (1 - intro) * (1 - collapse)
+    const soft = p.float * skiing
+    const cut = p.carve * skiing
+    const flutter = p.chatter * skiing
+    // Unweight both skis at once in powder, then compress through the
+    // middle of the arc. On corduroy the outside leg stays long.
+    const sink =
+      depth ** 1.45 *
+      (0.133 - 0.045 * speed + soft * (0.046 * p.turnLoad - 0.05 * p.release))
+    const tuck = p.crouch * (1 - hang) * (1 - 0.49 * soft - 0.14 * p.wobble)
+    const edge =
+      p.turn *
+        (1 - hang) *
+        (0.7 + 0.3 * speed) *
+        (1 + 0.14 * cut - 0.53 * soft) +
+      0.13 * flutter
     const lean = p.lean * (1 - hang) * (0.7 + 0.3 * speed)
     const load = Math.abs(lean)
     const pressure = p.turnLoad * (1 - hang)
     const rebound = p.release * (1 - hang)
-    const twist = p.spin || p.flip
-    const trick = Math.sin(twist * Math.PI)
-    const whip = Math.sin(p.spin * Math.PI) * p.spinDirection
-    const lead = Math.sin(p.spin * 2 * Math.PI) * p.spinDirection
-    const invert = Math.sin(p.flip * Math.PI)
+    const spring = p.rebound * skiing
+    const absorb = skiing * clamp(p.snow.relief * 2.34, -0.37, 1)
+    const spin = -p.rotation.spin * Math.PI * 2
+    const flip = p.rotation.flip * Math.PI * 2
+    const whip = Math.abs(Math.sin(spin * 0.5)) * Math.sign(spin)
+    const lead = Math.sin(spin)
+    const invert = Math.abs(Math.sin(flip * 0.5))
+    const trick = Math.max(Math.abs(whip), invert)
     const lift = hang * (0.84 + 0.16 * trick)
     const breath = Math.sin(time * 2.6) * intro
-    const compress = landingBend * 0.132 + p.compression * 0.069 * (1 - hang)
+    const compress =
+      landingBend * 0.132 +
+      p.compression * (0.069 + 0.036 * soft) * (1 - hang) +
+      0.022 * Math.abs(flutter)
     const pitch = mix(p.pitch, -0.253, intro)
     const roll = mix(p.roll, -0.181, intro)
     const relief = 2 * p.mountain.noise(707 + p.x / 11, p.d / 13) - 1
     const balance =
+      0.51 * flutter +
       (1 - intro) *
-      (1 - hang) *
-      (1 - load) *
-      (1 - tuck * 0.76) *
-      clamp(relief * 0.63 + Math.sin(time * 1.86) * 0.25 + roll * 0.92, -1, 1)
+        (1 - hang) *
+        (1 - load) *
+        (1 - tuck * 0.76) *
+        clamp(relief * 0.63 + Math.sin(time * 1.86) * 0.25 + roll * 0.92, -1, 1)
     root.rotation.set(pitch, mix(-p.yaw - p.slip, 0.63, intro), roll, 'YXZ')
     up.copy(axis).applyQuaternion(inverse.copy(root.quaternion).invert())
     const center = 0.84 - 0.17 * lift
     pivot.position.y = center
     rig.position.y = -center
-    const flip = smooth(0, 1, p.flip) * Math.PI * 2
-    const spin = smooth(0, 1, p.spin) * Math.PI * 2 * p.spinDirection
     pivot.rotation.set(flip, spin, 0.09 * lift + 0.24 * whip, 'YXZ')
     root.position.y = 0.003
     // The torso stays quieter than the legs. In the transition the hips
@@ -191,14 +209,17 @@ export function athlete(models: T.Group) {
     const height =
       0.919 -
       0.078 * speed -
-      0.185 * load ** 1.65 -
+      (0.185 + 0.112 * cut + 0.038 * soft) * load ** 1.65 -
       0.142 * tuck -
       0.125 * braking -
       0.197 * lift -
       0.068 * trick -
       compress +
-      rebound * 0.048 -
-      0.021 * Math.abs(balance)
+      rebound * (0.029 + 0.045 * soft) +
+      0.105 * spring * (1 - 0.75 * load) -
+      0.054 * p.bend * skiing -
+      0.021 * Math.abs(balance) -
+      0.201 * absorb
     const fore =
       0.091 +
       0.063 * speed +
@@ -206,12 +227,20 @@ export function athlete(models: T.Group) {
       0.12 * tuck +
       0.086 * braking +
       0.134 * lift +
-      0.13 * compress +
-      0.023 * depth
+      0.13 * compress -
+      0.041 * spring +
+      0.023 * depth +
+      0.048 * absorb
     const counter =
-      p.yaw * 0.42 + lean * 0.064 + p.slip * 0.73 + 0.109 * balance
+      p.yaw * (0.42 + 0.16 * cut) +
+      lean * (0.064 + 0.087 * cut) +
+      p.slip * 0.73 +
+      0.109 * balance
     hips.point.set(
-      0.575 * lean + 0.018 * breath - 0.049 * intro + 0.078 * balance,
+      (0.575 + 0.066 * cut - 0.062 * soft) * lean +
+        0.018 * breath -
+        0.049 * intro +
+        0.078 * balance,
       mix(clamp(height, 0.475, 0.949), 0.949 + 0.006 * breath, intro) - sink,
       mix(fore, 0.082, intro),
     )
@@ -223,7 +252,7 @@ export function athlete(models: T.Group) {
       )
       hips.point.y = mix(
         hips.point.y,
-        0.17 - sink * 0.46 + (0.045 + force * 0.075) * bounce + 0.13 * push,
+        0.155 - sink * 0.46 + (0.045 + force * 0.075) * bounce + 0.13 * push,
         collapse,
       )
       hips.point.z = mix(
@@ -235,7 +264,7 @@ export function athlete(models: T.Group) {
     hips.orient(
       -0.18 - 0.14 * tuck - 0.18 * lift,
       counter * 0.56 + 0.14 * lead,
-      -0.306 * lean - 0.065 * intro - 0.095 * balance,
+      -(0.306 + 0.075 * cut) * lean - 0.065 * intro - 0.095 * balance,
     )
     if (fall)
       hips.blend(
@@ -254,10 +283,11 @@ export function athlete(models: T.Group) {
         0.16 * trick -
         0.12 * invert -
         0.42 * compress +
+        0.105 * spring +
         0.16 * intro +
         0.014 * breath,
       counter - 0.24 * intro + 0.46 * lead,
-      -0.303 * lean -
+      -(0.303 - 0.082 * cut) * lean -
         0.61 * roll +
         0.046 * intro +
         0.05 * lift -
@@ -276,7 +306,7 @@ export function athlete(models: T.Group) {
         0.046 * tuck -
         0.13 * trick +
         0.019 * breath +
-        0.32 * Math.sin(p.flip * 2 * Math.PI),
+        0.32 * Math.sin(flip),
       p.yaw * 0.48 -
         p.turn * 0.19 -
         0.79 * intro +
@@ -304,7 +334,8 @@ export function athlete(models: T.Group) {
       const tail = hang * (0.065 + s * 0.034) + 0.062 * trick + 0.038 * s * whip
       const skiAngle = mix(
         0.17 * s * braking +
-          0.01 * s -
+          0.01 * s +
+          0.032 * s * flutter -
           0.04 * s * hang +
           0.12 * lift -
           0.27 * whip,
@@ -316,7 +347,7 @@ export function athlete(models: T.Group) {
       base.set(
         s * p.stance,
         (0.055 * Math.abs(Math.sin(cant)) - 0.014) * (1 - hang) + tail - sink,
-        -0.108 * inside -
+        -(0.108 + 0.06 * cut - 0.054 * soft) * inside -
           0.036 * s * intro -
           0.071 * s * lift -
           0.083 * s * balance -
@@ -375,7 +406,10 @@ export function athlete(models: T.Group) {
         .add(base)
       extend(
         ankle,
-        0.3 * edge + 0.125 * s + 0.15 * balance + skid * 0.52 * side,
+        (0.3 + 0.135 * cut) * edge +
+          0.125 * s +
+          0.15 * balance +
+          skid * 0.52 * side,
         (low ? 0.3 : 0.88) * skid,
         -1,
       )
@@ -391,7 +425,9 @@ export function athlete(models: T.Group) {
         (1 - tuck)
       const out =
         0.215 +
-        0.091 * pressure +
+        (0.091 + 0.09 * cut + 0.055 * soft) * pressure +
+        0.084 * p.wobble * skiing +
+        0.051 * s * flutter +
         0.051 * inside -
         0.184 * tuck +
         0.15 * lift -
@@ -408,6 +444,7 @@ export function athlete(models: T.Group) {
         0.1 * trick +
         0.137 * s * whip -
         0.089 * plant +
+        0.069 * s * flutter +
         flex * 0.62 -
         0.065 * s * balance
       const forward =
@@ -473,6 +510,8 @@ export function athlete(models: T.Group) {
           0.139 * inside -
           0.23 * Math.max(0, plant) +
           0.28 * tuck +
+          0.17 * soft -
+          0.08 * cut * inside +
           0.13 * braking +
           0.095 * s * balance,
         0.005,
@@ -507,7 +546,7 @@ export function athlete(models: T.Group) {
       }
       grip.pose()
     }
-    if (p.flip) {
+    if (flip) {
       // Blend a rolling arc with the projected contact of the helmet,
       // shoulders and skis. Keep the hip low as the tips dig into the snow.
       const clearance = p.airborne ? p.y - p.mountain.height(p.x, p.d) : 0

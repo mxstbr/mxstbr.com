@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CLASSIC } from './mountain'
+import { CLASSIC, openingRegion, regions } from './mountain'
 
 type Visit = { seed: number; visited: number; favorite: boolean }
 const key = 'fall-line:worlds:1'
@@ -23,10 +23,14 @@ function read() {
 }
 function fresh(history: Visit[]) {
   const used = new Set(history.map((item) => item.seed))
+  const recent = new Set(
+    history.slice(0, 2).map((item) => openingRegion(item.seed)),
+  )
   // Prefer a short number that is easy to share and type on mobile.
-  const size = used.size < 900000 ? 900000 : 999900000
+  const size = used.size < 450000 ? 900000 : 999900000
   let seed = 100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % size)
-  while (used.has(seed)) seed = 100000 + ((seed - 99999) % size)
+  while (used.has(seed) || recent.has(openingRegion(seed)))
+    seed = 100000 + ((seed - 99999) % size)
   return seed
 }
 
@@ -149,6 +153,7 @@ export function Worlds({
         >
           <span>
             #{item.seed}
+            <small>{regions[openingRegion(item.seed)]}</small>
             <small>{current ? 'Current world' : date}</small>
           </span>
           <span>

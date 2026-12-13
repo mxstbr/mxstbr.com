@@ -21,11 +21,15 @@ test('skiing keeps a favorite across fresh worlds, restarts and shared links', a
 
   await page.goto('/skiing')
   const first = await seed()
+  const location = page.locator('.intro footer .location')
+  const start = await location.innerText()
   await worlds.click()
   await button('Favorite ' + first).click()
   await page.reload()
   const second = await seed()
   expect(second).not.toBe(first)
+  const next = await location.innerText()
+  expect(next).not.toBe(start)
 
   await worlds.click()
   await expect(button('Unfavorite ' + first)).toHaveAttribute(
@@ -36,6 +40,7 @@ test('skiing keeps a favorite across fresh worlds, restarts and shared links', a
     .getByRole('button', { name: new RegExp('#' + first + '\\b') })
     .click()
   expect(await seed()).toBe(first)
+  await expect(location).toHaveText(start, { ignoreCase: true })
   await button('Drop in').click()
   await button('Pause').click()
   await button('Restart').click()
@@ -52,4 +57,57 @@ test('skiing keeps a favorite across fresh worlds, restarts and shared links', a
   await page.getByLabel('Enter a seed').fill('7043')
   await button('Load').click()
   expect(await seed()).toBe('7043')
+})
+
+test.describe('two-thumb skiing', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+  test('a swipe controls each axis independently and a right tap jumps', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Uses Chromium touch input')
+    await page.goto('/skiing?seed=100011')
+    await expect(page.locator('.intro footer .location')).toHaveText(
+      'Vermont Ice',
+    )
+    const drop = page.getByRole('button', { name: 'Drop in' })
+    await expect(drop).toBeEnabled({ timeout: 30000 })
+    await drop.tap()
+    const guide = page.locator('.swipes')
+    await expect(guide).toBeVisible()
+    const client = await page.context().newCDPSession(page)
+    const two = (
+      type: 'touchStart' | 'touchMove',
+      left: number,
+      right: number,
+    ) =>
+      client.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: [
+          { id: 1, x: left, y: 578 },
+          { id: 2, x: 301, y: right },
+        ],
+      })
+    const axes = () =>
+      guide.evaluate((el) =>
+        ['--steer', '--pace'].map((axis) =>
+          Number((el as HTMLElement).style.getPropertyValue(axis)),
+        ),
+      )
+    await two('touchStart', 130, 588)
+    await two('touchMove', 205, 477)
+    await expect.poll(axes).toEqual([1, 1])
+    await two('touchMove', 50, 655)
+    await expect.poll(axes).toEqual([-1, -1])
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchCancel',
+      touchPoints: [],
+    })
+    await expect.poll(axes).toEqual([0, 0])
+    await page.touchscreen.tap(285, 550)
+    await expect(page.locator('.callout.airborne')).toBeVisible({
+      timeout: 2500,
+    })
+    await expect(guide).toContainText('Spin')
+  })
 })

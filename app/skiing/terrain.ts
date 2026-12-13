@@ -23,6 +23,14 @@ function tile(data: Surface, material: T.Material) {
   geometry.setAttribute('color', new T.BufferAttribute(color, 3))
   geometry.setAttribute('snowpack', new T.BufferAttribute(snowpack, 4))
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
+  geometry.setAttribute(
+    'conditions',
+    new T.BufferAttribute(data.conditions, 4, true),
+  )
+  geometry.setAttribute(
+    'raceLine',
+    new T.BufferAttribute(data.race ?? new Uint8Array(pos.length), 3),
+  )
   geometry.setIndex(new T.BufferAttribute(indices, 1))
   const mesh = new T.Mesh(geometry, material)
   mesh.receiveShadow = true
@@ -143,7 +151,8 @@ export function createTerrain(
   }
   const foliage = scenery('Pine'),
     birch = scenery('Birch'),
-    granite = scenery('Granite')
+    granite = scenery('Granite'),
+    serac = scenery('Serac')
 
   function batchFor(name: string, masked: boolean) {
     let batch = instances.get(name)
@@ -154,12 +163,14 @@ export function createTerrain(
         model.geometry,
         !masked
           ? model.material
-          : name === 'Granite' || name === 'Buttress'
-            ? granite
-            : model.material instanceof T.MeshStandardMaterial &&
-                model.material.map
-              ? foliage
-              : birch,
+          : name === 'Serac'
+            ? serac
+            : name === 'Granite' || name === 'Buttress'
+              ? granite
+              : model.material instanceof T.MeshStandardMaterial &&
+                  model.material.map
+                ? foliage
+                : birch,
         name.endsWith('Far') ? 768 : 240,
       )
       if (masked) {
@@ -185,7 +196,7 @@ export function createTerrain(
 
   // Include each distinct material in the initial shader compilation.
   // A new biome can then reuse the programs for its trees, lift and flags.
-  for (const name of ['Pine', 'Birch', 'Granite']) batchFor(name, true)
+  for (const name of ['Pine', 'Birch', 'Granite', 'Serac']) batchFor(name, true)
   for (const name of ['Start', 'Pylon', 'Gondola', 'Tower'])
     batchFor(name, false)
 
@@ -350,7 +361,8 @@ export function createTerrain(
         const distance = dx * dx + dd * dd
         if (distance > radius * radius || p.model === 'Tower') continue
         const tree = isTree(p.model)
-        const rock = p.model === 'Granite' || p.model === 'Buttress'
+        const rock =
+          p.model === 'Granite' || p.model === 'Buttress' || p.model === 'Serac'
         const h = p.scale * (p.stretch ?? 1)
         // An InstancedMesh otherwise draws its entire forest, even behind
         // the camera. Include the canopy and leave room for shadows cast

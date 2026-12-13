@@ -1,8 +1,67 @@
-import { type Mountain, PIPE_LIP, smooth, SLOPE, TILE } from './mountain'
+import {
+  BASIN,
+  LENGTH,
+  mix,
+  type Mountain,
+  PIPE_LIP,
+  smooth,
+  SLOPE,
+  TILE,
+} from './mountain'
 
 const side = TILE + 1
 export type TileJob = { tx: number; td: number; seed: number }
 export type Surface = ReturnType<typeof buildSurface>
+
+// Follow a smooth arc through the gate openings. Bake the line once per
+// row, so crossing the tile boundary doesn't change the dye or tracks.
+function raceLine(
+  mountain: Mountain,
+  x: number,
+  d: number,
+  rows: number,
+  resolution: number,
+) {
+  const race = mountain.course(
+    Math.round((x + TILE / 2) / BASIN),
+    Math.floor(d / LENGTH),
+  )
+  if (
+    !race ||
+    x + TILE <= race.x - TILE ||
+    x >= race.x + TILE ||
+    d + TILE < race.start ||
+    d > race.finish
+  )
+    return
+  const gates = Array.from({ length: race.gates + 2 }, (_, i) =>
+    mountain.station(race, i),
+  )
+  const data = new Float32Array(rows * side * 3)
+  let i = 1
+  for (let j = 0; j < rows; j++) {
+    const at = d + j / resolution
+    if (at < race.start || at > race.finish) continue
+    while (at > gates[i].d) i++
+    const a = gates[i - 1],
+      b = gates[i]
+    const center = mix(a.x, b.x, smooth(a.d, b.d, at))
+    const closest = at - a.d < b.d - at ? i - 1 : i
+    const paint =
+      closest > 0 && closest <= race.gates
+        ? (closest % 2 ? 1 : -1) *
+          Math.max(0, 2 - Math.abs(gates[closest].d - at))
+        : 0
+    const fade = smooth(0, 10, Math.min(at - race.start, race.finish - at))
+    for (let k = 0; k < side; k++) {
+      const index = (j * side + k) * 3
+      data[index] = x + k - center
+      data[index + 1] = paint
+      data[index + 2] = fade
+    }
+  }
+  return data
+}
 
 // Return plain transferables so the same generator can build the initial
 // view synchronously and stream the rest from a worker.
@@ -17,6 +76,7 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
   const count = rows * side
   const pos = new Float32Array(count * 3),
     norm = new Float32Array(count * 3)
+  const conditions = new Uint8Array(count * 4)
   const snowpack = new Float32Array(count * 4),
     uv = new Float32Array(count * 2),
     color = new Float32Array(count * 3)
@@ -34,6 +94,12 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
       const k = (i + j * side) * 3
       color[k + 1] = pack.groomed
       const s = (i + j * side) * 4
+      conditions[s] = Math.round(255 * pack.ice)
+      conditions[s + 1] = Math.round(255 * pack.slush)
+      conditions[s + 2] = Math.round(255 * pack.wind)
+      conditions[s + 3] = Math.round(
+        255 * pack.bumps * (0.17 + 0.83 * pack.hump),
+      )
       snowpack[s] = pack.depth
       snowpack[s + 1] = pack.tracked
       snowpack[s + 2] = pack.across
@@ -99,5 +165,20 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
       }
   }
 
-  return { tx, td, props, pos, norm, snowpack, uv, color, indices, min, max }
+  const race = raceLine(mountain, x, d, rows, resolution)
+  return {
+    tx,
+    td,
+    props,
+    pos,
+    norm,
+    snowpack,
+    conditions,
+    uv,
+    color,
+    race,
+    indices,
+    min,
+    max,
+  }
 }

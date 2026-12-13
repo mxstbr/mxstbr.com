@@ -887,7 +887,91 @@ def spruce(name,lod):
               snow, 7)
 
 
-for make, label in [(birch,"Birch"),(stone_pine,"StonePine"),(spruce,"Spruce")]:
+def maple(name, lod):
+    # A sugar maple in winter. Break the bole into an open vase of heavy
+    # limbs, keeping the terminal forks in the same place at both LODs.
+    tree=Part(name)
+    up=Vector((0,0,1))
+    trunk=[(0,0,-.91),(.07,.06,1.9),(-.12,.04,3.27),(.18,-.09,4.9),(.04,.11,6.41)]
+    for i,(p,q) in enumerate(zip(trunk,trunk[1:])):
+        tree.tube(p,q,.27-.043*i,"524348",6 if lod else 9,.79)
+    if not lod:
+        for i in range(7):
+            a=i*tau/7
+            tree.tube(trunk[1],(.28*cos(a),.28*sin(a),-.14),.101,"443e47",5,1.64)
+    for i in range(11):
+        r=Random(930+i)
+        a=2.4*i+r.uniform(-.17,.17)
+        n=Vector((cos(a),sin(a),0))
+        across=Vector((-sin(a),cos(a),0))
+        k=1+i//4
+        p=Vector(trunk[k]).lerp(Vector(trunk[k+1]),.23*(i%4))
+        span=r.uniform(1.7,2.67)*(1-i*.044)
+        crotch=p+n*span*.59+up*r.uniform(.69,1.49)
+        top=crotch+n*span*.31+up*r.uniform(1.3,1.85)+across*.14
+        tip=top+n*span*.17+up*r.uniform(.65,1.39)-across*.16
+        radius=.119-.004*i
+        bark=r.choice(["564a49","544447","423b44","645455"])
+        if lod:
+            tree.tube(p,crotch,radius,bark,3,.63)
+            tree.tube(crotch,tip,radius*.73,bark,3,.14)
+            continue
+        tree.tube(p,crotch,radius,bark,6,.67)
+        tree.tube(crotch,top,radius*.76,bark,5,.55)
+        tree.tube(top,tip,radius*.43,bark,4,.25)
+        tree.tube(p+up*radius,crotch+up*radius*.8,radius*.58,"c3cfe0",5,.41)
+        for j in range(5):
+            root=crotch.lerp(top,.23*j)
+            side=1 if j%2 else -1
+            branch=root+n*r.uniform(.13,.42)+across*r.uniform(.29,.81)*side+up*r.uniform(.28,.86)
+            bud=branch+up*r.uniform(.44,1.27)+across*r.uniform(.08,.37)*side+n*.13
+            tree.tube(root,branch,.045,bark,4,.64)
+            tree.tube(branch,bud,.029,"574449",4,.26)
+            tree.tube(branch.lerp(bud,.34),bud+across*side*.41-up*.26,.017,"4c4041",3,.28)
+            tree.tube(branch,bud-n*.38-across*.17,.018,"493942",3,.22)
+
+
+def flag_pine(name, lod):
+    # Krummholz on the exposed ridge, with broken windward twigs, a bent
+    # leader and the surviving fans of needles growing downwind.
+    tree=Evergreen(name)
+    up=Vector((0,0,1))
+    trunk=[(0,0,-1.),(.05,.01,.91),(.17,-.14,2.04),(.68,-.06,3.29),
+           (1.22,.14,4.13),(1.91,.03,4.66)]
+    for i,(p,q) in enumerate(zip(trunk,trunk[1:])):
+        tree.tube(p,q,.23-.036*i,"4b3b39",5 if lod else 8,.78)
+    for i in range(16):
+        r=Random(525+i)
+        k=1+i//4
+        p=Vector(trunk[k]).lerp(Vector(trunk[k+1]),(i%4)*.24)
+        if i%4==2:
+            if not lod:
+                tip=p+Vector((-.56,.21,.16))
+                tree.tube(p,tip,.062,"67524d",5,.29)
+                tree.tube(tip,tip+Vector((.22,-.08,.27)),.021,"8a7974",4,.35)
+            continue
+        a=(i%4-1)*.79+r.uniform(-.34,.34)
+        n=Vector((cos(a),sin(a),0))
+        across=Vector((-sin(a),cos(a),0))
+        span=r.uniform(1.34,2.81)*(1-i*.031)
+        end=p+n*span+up*r.uniform(-.37,.33)
+        tree.tube(p,end,.088,"493b35",4,.23)
+        for j in range(1 if lod else 3):
+            center=end.lerp(p,.19*(j+1))+across*(.23*(j-1) if not lod else 0.)
+            s=(.96 if lod else r.uniform(.42,.68))
+            tree.loft(center,[(-.32,.13,.12),(-.13,s,s*.66),(.12,s*.89,s*.55),
+               (.31,s*.64,s*.42),(.4,.12,.11)],
+               lambda k,i:["102c2a","194539","cedfea",snow][k],5 if lod else 7,smooth=not lod,fold=.25)
+            if not lod:
+                for u in range(6):
+                    t=center+across*((-1)**u*r.uniform(.12,.38))
+                    tree.spray(t,t+n*.62-up*r.uniform(.24,.51),across*.25,"234738")
+        if not lod:
+            tree.tube(p+up*.08,end+up*.16,.072,snow,5,.55)
+
+
+for make, label in [(birch,"Birch"),(stone_pine,"StonePine"),(spruce,"Spruce"),
+                    (maple,"Maple"),(flag_pine,"FlagPine")]:
     make(label,False)
     make(label+"Far",True)
 
@@ -925,6 +1009,25 @@ def outcrop():
 
 
 outcrop()
+
+# Meltwater has cut between these leaning slabs. Thin, alternating bands
+# of clear ice, compressed firn and trapped bubbles continue across faces.
+glacier=surface("Glacial ice",.29,.036)
+ice=Part("Serac",material=glacier)
+for i,(x,y,w,h) in enumerate([(0,0,.67,1.41),(-.49,-.18,.34,1.12),
+    (.52,.24,.59,.63),(.02,-.57,.43,.85),(-.31,.44,.39,.6),(.58,-.49,.27,.48)]):
+    r=Random(418+i)
+    plan=[(signed(cos(tau*k/8),.55)*r.uniform(.8,1.1),
+           signed(sin(tau*k/8),.55)*r.uniform(.65,1.09),r.uniform(-.089,.089)) for k in range(8)]
+    rows=[]
+    for z,taper in [(-1.5,1.18),(.06,1.07),(.32,1),(.354,1.018),(.47,.95),
+                    (.51,.97),(.72,.92),(.78,.91),(.91,.86),(.963,.79),(.998,.74),(1.03,.43)]:
+        rows.append([(x+w*(u*taper+.32*z),y+w*(v*taper+.17*z),h*(z+dz*.72+.084*u-.085*v))
+                      for u,v,dz in plan])
+    bands=["397497","5194ae","75b9c6","458ca9","80c2cf","64b1c6",
+           "addbdc","75becc","9ed1da","cde6ee",snow]
+    facets=[r.uniform(.76,1.14) for _ in plan]
+    ice.rings(rows,lambda k,j:tint(bands[k],facets[j] if k<9 else 1.),False)
 
 for name,c in [("RedGate","ff3419"),("BlueGate","0975fa")]:
     gate = Part(name)
@@ -1142,6 +1245,8 @@ layout = {
     "SpruceFar":(5,13,0),"StonePine":(11,13,0),"StonePineFar":(18,13,0),
     "Start":(-18,-7,0), "Finish":(18,-7,0), "CliffWarning":(7,-4,0),
     "RedGate":(6,0,0), "BlueGate":(8,0,0), "Wand":(10,0,0),
+    "Maple":(-7,22,0),"MapleFar":(-14,22,0),"FlagPine":(2,22,0),
+    "FlagPineFar":(9,22,0),"Serac":(18,22,0),
     "Granite":(13,0,0), "Tower":(18,0,3), "Gondola":(22,0,4)
 }
 scene.collection.objects.unlink(rig)
@@ -1154,7 +1259,7 @@ for part in parts:
         obj.location=layout[obj.name]
     else:
         skier.objects.link(obj)
-for mat in [cloth, enamel, lens, matte, bough]:
+for mat in [cloth, enamel, lens, matte, bough, glacier]:
     nodes = mat.node_tree.nodes
     links = mat.node_tree.links
     dye = nodes.new("ShaderNodeVertexColor")

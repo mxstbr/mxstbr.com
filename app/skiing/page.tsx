@@ -1,10 +1,11 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { loadGame, type Mode } from './game'
-import { regions, WILD } from './mountain'
+import { regions, openingRegion, WILD } from './mountain'
 import { useWorlds, Worlds } from './worlds'
-import { MAX_SPEED, type Controls } from './physics'
+import { MAX_SPEED } from './physics'
+import { Swipes } from './swipes'
 
 const icons = {
   sound: (
@@ -27,7 +28,6 @@ const icons = {
   ),
   left: <path d="m14 5-7 7 7 7" />,
   right: <path d="m10 5 7 7-7 7" />,
-  jump: <path d="m4 12 8-8 8 8m-8-8v16" />,
   pin: (
     <>
       <path d="M20 10q0 5-8 12-8-7-8-12a8 8 0 0 1 16 0Z" />
@@ -81,12 +81,12 @@ function Location({ area }: { area: number }) {
 }
 
 const commands = [
-  ['Carve', '← →', 'A D'],
-  ['Tuck for speed', '↑', 'W'],
-  ['Brake', '↓', 'S'],
+  ['Carve / spin', '← →', 'A D'],
+  ['Tuck / frontflip', '↑', 'W'],
+  ['Brake / backflip', '↓', 'S'],
   ['Jump', 'Space'],
-  ['Spin 360°', 'Z'],
-  ['Backflip', 'X'],
+  ['Hold to spin', 'Z'],
+  ['Hold to backflip', 'X'],
   ['Pause', 'Esc', 'P'],
 ]
 const stats = {
@@ -97,13 +97,16 @@ const stats = {
   race: '',
   message: '',
   air: false,
+  linedUp: false,
+  edge: '',
 }
 type Game = NonNullable<Awaited<ReturnType<typeof loadGame>>>
 
 export default function Skiing() {
   const canvas = useRef<HTMLCanvasElement>(null)
   const game = useRef<Game | null>(null)
-  const drag = useRef<{ id: number; x: number } | null>(null)
+  const swipes = useRef(new Swipes())
+  const guides = useRef<HTMLDivElement>(null)
   const worlds = useWorlds()
   const { seed } = worlds
   const [library, setLibrary] = useState(false)
@@ -139,7 +142,7 @@ export default function Skiing() {
       seed,
       (p) => {
         const t = performance.now()
-        if (t - last < 65) return
+        if (t - last < (p.airborne ? 24 : 65)) return
         last = t
         setHud({
           speed: Math.round(p.speed * 3.6),
@@ -151,19 +154,16 @@ export default function Skiing() {
               '/' +
               p.race.course.gates +
               ' gates · ' +
-              p.race.elapsed.toFixed(1) +
-              's'
+              (p.race.missed ? 'DNF' : p.race.elapsed.toFixed(1) + 's')
             : '',
           air: p.airborne,
+          edge: p.rebound > 0.3 ? 'rebound' : p.flex > 0.65 ? 'loaded' : '',
+          linedUp: p.airborne && p.rotation.ready && !p.crash,
           message:
             p.crash > 0
               ? 'Wipeout'
               : p.airborne
-                ? p.flip
-                  ? 'Backflip'
-                  : p.spin
-                    ? '360°'
-                    : p.tricks.join(' + ') || p.airTime.toFixed(1) + 's air'
+                ? p.rotation.label || p.airTime.toFixed(1) + 's air'
                 : p.popupTime > 0
                   ? p.popup
                   : '',
@@ -211,7 +211,8 @@ export default function Skiing() {
   function change(next: Mode, reset = false) {
     if (!game.current) return
     setHelp(false)
-    drag.current = null
+    swipes.current = new Swipes()
+    guides.current?.removeAttribute('style')
     game.current.mode(next, reset)
     game.current.audio(!muted)
     setMode(next)
@@ -285,21 +286,22 @@ export default function Skiing() {
       else pressed.delete(k)
       const input = instance.input
       const held = (a: string, b: string) => pressed.has(a) || pressed.has(b)
-      input.steer =
-        Number(held('ArrowRight', 'KeyD')) - Number(held('ArrowLeft', 'KeyA'))
+      if (!swipes.current.steer)
+        input.steer =
+          Number(held('ArrowRight', 'KeyD')) - Number(held('ArrowLeft', 'KeyA'))
       if (
         down &&
         !event.repeat &&
         ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD'].includes(k)
       )
         input.tap = input.steer
-      input.tuck = held('ArrowUp', 'KeyW')
-      input.brake = held('ArrowDown', 'KeyS')
-      if (down && !event.repeat) {
-        if (k === 'Space') input.jump = true
-        if (k === 'KeyZ') input.spin = true
-        if (k === 'KeyX') input.flip = true
-      }
+      if (!swipes.current.pace)
+        input.pace = held('ArrowDown', 'KeyS')
+          ? -1
+          : Number(held('ArrowUp', 'KeyW'))
+      input.spin = pressed.has('KeyZ')
+      input.flip = pressed.has('KeyX')
+      if (k === 'Space' && down && !event.repeat) input.jump = true
     }
     function blur() {
       if (mode === 'playing') change('paused')
@@ -314,38 +316,14 @@ export default function Skiing() {
     }
   }, [mode, help, muted, library])
 
-  function touch(
-    name: Exclude<keyof Controls, 'tap'>,
-    label: string,
-    direction?: -1 | 1,
-  ) {
-    const press = (active: boolean) => {
-      const input = game.current?.input
-      if (!input) return
-      if (name === 'steer') {
-        if (active) input.tap = input.steer = direction!
-        else if (input.steer === direction) input.steer = 0
-      } else if (active || name === 'tuck' || name === 'brake')
-        input[name] = active
-    }
-    return (
-      <button
-        aria-label={label}
-        onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId)
-          press(true)
-        }}
-        onLostPointerCapture={() => press(false)}
-      >
-        {direction ? (
-          <Icon name={direction === 1 ? 'right' : 'left'} />
-        ) : name === 'jump' ? (
-          <Icon name="jump" />
-        ) : (
-          label
-        )}
-      </button>
+  function release(e: PointerEvent<HTMLCanvasElement>) {
+    if (!game.current) return
+    const axis = swipes.current.end(
+      e,
+      game.current.input,
+      e.type === 'pointerup',
     )
+    if (axis) guides.current?.style.removeProperty('--' + axis)
   }
 
   const ready = mode === 'ready'
@@ -356,24 +334,21 @@ export default function Skiing() {
         ref={canvas}
         aria-label="Endless downhill skiing"
         onPointerDown={(e) => {
-          if (mode !== 'playing' || drag.current) return
-          drag.current = { id: e.pointerId, x: e.clientX }
-          e.currentTarget.setPointerCapture(e.pointerId)
+          if (mode !== 'playing') return
+          const el = e.currentTarget
+          if (swipes.current.start(e, el.clientWidth, el.clientHeight))
+            el.setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
-          const start = drag.current
-          if (!start || start.id !== e.pointerId || !game.current) return
-          const travel = Math.min(147, e.currentTarget.clientWidth * 0.21)
-          const offset = e.clientX - start.x
-          const value = Math.max(-1, Math.min(1, offset / travel))
-          game.current.input.steer = value
-          if (Math.abs(value) === 1) start.x = e.clientX - value * travel
+          if (!game.current) return
+          const input = game.current.input
+          const axis = swipes.current.move(e, input)
+          if (axis)
+            guides.current?.style.setProperty('--' + axis, String(input[axis]))
         }}
-        onLostPointerCapture={(e) => {
-          if (drag.current?.id !== e.pointerId) return
-          drag.current = null
-          if (game.current) game.current.input.steer = 0
-        }}
+        onPointerUp={release}
+        onPointerCancel={release}
+        onLostPointerCapture={release}
       />
       <div className="shade" />
       <div className="tools">
@@ -442,7 +417,7 @@ export default function Skiing() {
             )}
           </div>
           <footer>
-            <Location area={WILD} />
+            {seed && <Location area={openingRegion(seed)} />}
             <button
               className="seed"
               onClick={() => setLibrary(true)}
@@ -456,7 +431,9 @@ export default function Skiing() {
       ) : (
         <>
           <div className="score">
-            <Location area={hud.area} />
+            <Location
+              area={seed && !hud.distance ? openingRegion(seed) : hud.area}
+            />
             <strong>{hud.points.toLocaleString()}</strong> pts
             {hud.race && <div className="race-time">{hud.race}</div>}
           </div>
@@ -464,7 +441,7 @@ export default function Skiing() {
             <div>
               <strong>{hud.speed}</strong> km/h
             </div>
-            <div className="meter">
+            <div className={'meter ' + hud.edge}>
               <div
                 style={{
                   width:
@@ -479,22 +456,33 @@ export default function Skiing() {
             </span>
           </div>
           <div
-            className={'callout' + (hud.air ? ' airborne' : '')}
-            key={hud.message}
+            className={
+              'callout' +
+              (hud.air ? ' airborne' : '') +
+              (hud.linedUp ? ' aligned' : '')
+            }
+            key={hud.air ? 'flight' : hud.message}
           >
             {hud.message}
           </div>
-          <div className="pad">
-            <div>
-              {touch('steer', 'Left', -1)}
-              {touch('steer', 'Right', 1)}
-              {touch('brake', 'Brake')}
+          <div className="swipes" ref={guides} aria-hidden="true">
+            <div className="steer">
+              <span className="rail">
+                <Icon name="left" />
+                <i />
+                <Icon name="right" />
+              </span>
+              {hud.air ? 'Spin' : 'Carve'}
             </div>
-            <div>
-              {touch('spin', '360°')}
-              {touch('flip', 'Flip')}
-              {touch('tuck', 'Tuck')}
-              {touch('jump', 'Jump')}
+            <div className="pace">
+              <span className="rail">
+                <Icon name="left" />
+                <i />
+                <Icon name="right" />
+              </span>
+              <span>{hud.air ? 'Front' : 'Tuck'}</span>
+              <span>{hud.air ? 'Back' : 'Brake'}</span>
+              {!hud.air && <small>Tap to jump</small>}
             </div>
           </div>
         </>
@@ -543,17 +531,21 @@ export default function Skiing() {
               ))}
             </div>
             <p className="touch-help">
-              Tuck for speed or brake for tighter turns. Tap ↑ to jump, then
-              360° or Flip in the air.
+              Slide your left thumb sideways to carve. On the right, swipe up to
+              tuck, down to brake or tap to jump.
             </p>
             <p>
-              Point straight downhill to build speed. Drag or hold an arrow to
-              carve and slow down. Tap to adjust your line. Finish rotations
-              before landing to score.
+              Switch edges when the speed bar turns gold to spring into the next
+              turn. Hold a turn longer to slow down.
             </p>
             <p>
-              Ski through Start to race. Pass between matching flags and cross
-              Finish to stop the clock. Ski around the arches to explore freely.
+              In the air, steer to spin. Up pitches you forward and down pitches
+              you back. Release just before 360°. Green means you’re lined up to
+              land.
+            </p>
+            <p>
+              Ski through Start to race. Pass between every pair of matching
+              flags for a finish time.
             </p>
             <button className="primary" onClick={close}>
               Got it

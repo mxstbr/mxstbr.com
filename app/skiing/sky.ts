@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { PIPE_LIP, type Mountain } from './mountain'
+import { GATE_WIDTH, PIPE_LIP, type Mountain } from './mountain'
 
 export function noiseMap({ random }: Mountain) {
   const tex = new T.DataTexture(
@@ -25,6 +25,7 @@ const atmosphere = `
   uniform float warmth;
   uniform float side;
   uniform float squall;
+  uniform vec3 climate;
   vec3 mistColor(){
     return mix(mix(vec3(.80,.881,.966),vec3(.914,.796,.827),warmth),vec3(.758,.826,.898),squall);
   }
@@ -38,6 +39,7 @@ function range(
   grain: T.Texture,
   { noise, sunlight }: Mountain,
   squall: { value: number },
+  climate: { value: T.Vector3 },
   sun: T.Vector3,
 ) {
   const nx = layer ? 280 : 480,
@@ -83,6 +85,7 @@ function range(
       grain: { value: grain },
       layer: { value: layer },
       squall,
+      climate,
       sunDirection: { value: sun },
       warmth: { value: sunlight.warmth },
       side: { value: sunlight.side },
@@ -90,10 +93,19 @@ function range(
     vertexShader: `
       varying vec3 p;
       varying vec3 norm;
+      uniform vec3 climate;
+      uniform float layer;
       void main() {
         p=position;
+        if(climate.x>0.){
+          // The eastern skyline rolls over broad, forested hills.
+          float a=atan(p.x,-p.z);
+          float base=max(0.,-p.y-22.);
+          float ridge=-32.+37.*layer+25.*sin(8.2*a+layer)+10.*sin(18.*a-2.4*layer);
+          p.y=mix(p.y,ridge+.12*p.y-.0036*base*base,climate.x);
+        }
         norm=normal;
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
       }`,
     fragmentShader:
       atmosphere +
@@ -121,6 +133,12 @@ function range(
         col+=vec3(1.,.78,.51)*pow(max(0.,dot(normalize(p),sunDirection)),9.)*.17;
         float veil=1.-smoothstep(-44.,75.,p.y+28.*(strata-.5));
         col=mix(col,mistColor()+.045*(cuts-.5),squall*(.81+.18*veil));
+        if(climate.x>0.) {
+          vec3 canopy=mix(vec3(.21,.32,.39),vec3(.49,.59,.68),.83*cuts+.17*strata);
+          canopy=mix(canopy,vec3(.81,.88,.92),smoothstep(.63,.83,cuts)*.79);
+          float haze=clamp(.29+.27*layer+.58*(1.-smoothstep(-152.,-5.,p.y)),.1,.99);
+          col=mix(col,mix(canopy,mistColor(),haze),climate.x);
+        }
         gl_FragColor=vec4(col,1.);
       }`,
   })
@@ -136,12 +154,14 @@ function range(
 export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
   const vista = new T.Group()
   const squall = { value: 0 }
+  const climate = { value: new T.Vector3() }
   const material = new T.ShaderMaterial({
     uniforms: {
       grain: { value: grain },
       time: { value: 0 },
       sunDirection: { value: sun },
       squall,
+      climate,
       warmth: { value: mountain.sunlight.warmth },
       side: { value: mountain.sunlight.side },
     },
@@ -168,6 +188,7 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
         vec2 q=v.xz/max(.035,v.y+.047)*vec2(1.55,3.15)+vec2(.008*time,12.);
         float cloud=turbulence(q+.71*turbulence(q*1.67));
         sky=mix(sky,mix(vec3(1.,.985,.967),vec3(1.,.76,.64),warmth),smoothstep(.47,.79,cloud)*.78*smoothstep(.01,.14,v.y));
+        sky=mix(sky,mix(vec3(.96,.95,.86),vec3(.10,.48,.76),smoothstep(-.04,.34,v.y)),.58*climate.y);
         float r=distance(v,sunDirection);
         sky+=vec3(1.,.79,.53)*(.125/(.29+r*3.)+.27*exp(-r*9.)+.42*exp(-r*32.));
         sky=mix(sky,vec3(1.,.998,.95),1.-smoothstep(.029,.033,r));
@@ -182,8 +203,8 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
   vista.renderOrder = 2
   const ridges = new T.Group()
   ridges.renderOrder = 1
-  const front = range(0, grain, mountain, squall, sun)
-  const back = range(1, grain, mountain, squall, sun)
+  const front = range(0, grain, mountain, squall, climate, sun)
+  const back = range(1, grain, mountain, squall, climate, sun)
   ridges.add(front.mesh, back.mesh)
   vista.add(sky, ridges)
   function follow(camera: T.PerspectiveCamera, yaw: number) {
@@ -197,7 +218,7 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
     front.frame(center, half)
     back.frame(center, half)
   }
-  return { vista, follow, squall, time: material.uniforms.time }
+  return { vista, follow, squall, climate, time: material.uniforms.time }
 }
 
 // One material covers all the snow. The lateral coordinate follows the
@@ -208,15 +229,17 @@ export function snowMaterial(grain: T.Texture) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.grain = { value: grain }
     shader.vertexShader =
-      'attribute vec4 snowpack; varying vec4 cover; varying vec3 snowUV;\n' +
+      'attribute vec4 snowpack; attribute vec4 conditions; varying vec4 surface; attribute vec3 raceLine; varying vec3 line; varying vec4 cover; varying vec3 snowUV;\n' +
       shader.vertexShader.replace(
         '#include <uv_vertex>',
-        '#include <uv_vertex>\nsnowUV=vec3(uv, color.g); cover=snowpack;',
+        '#include <uv_vertex>\nsnowUV=vec3(uv, color.g); cover=snowpack; surface=conditions; line=raceLine;',
       )
     shader.fragmentShader =
       `
       uniform sampler2D grain;
       varying vec4 cover;
+      varying vec4 surface;
+      varying vec3 line;
       varying vec3 snowUV;
       float sampleSnow(vec2 p){ return texture2D(grain,p/4096.).r; }
       // A dark trough with light displaced onto the bank. Filter before
@@ -278,6 +301,55 @@ export function snowMaterial(grain: T.Texture) {
         vec3 tint=mix(vec3(.90,.941,.998),vec3(.998,.99,.985),depth);
         diffuseColor.rgb=tint*(.998+1.26*graininess+spindrift+sparkle+cord+cuts);
         diffuseColor.rgb+=(relief-chop)*vec3(1.,.87,.66);
+        // Polished plates catch the sun at grazing angles. Thin scuffs
+        // cut across the older, dull white tracks on the frozen surface.
+        if(surface.x+surface.y>0.) {
+          vec3 eye=normalize(vViewPosition);
+          vec3 reflected=reflect(-eye,normalize(vNormal));
+          float sheen=pow(1.-clamp(dot(eye,normalize(vNormal)),0.,1.),2.);
+          float sun=0.;
+          #if NUM_DIR_LIGHTS > 0
+            sun=pow(max(0.,dot(reflected,directionalLights[0].direction)),38.);
+          #endif
+          float glaze=smoothstep(.22,.84,surface.x+.21*(wind-.5));
+          float striae=sampleSnow(vec2(692.*p.x+131.*p.y,17.*p.y));
+          vec3 blue=mix(vec3(.38,.63,.82),vec3(.74,.88,1.),sheen);
+          vec3 glass=blue*(.83+.17*coarse+.15*striae)+.61*sun+.14*sparkle+.32*cuts;
+          glass+=.19*smoothstep(.73,.93,striae)+.11*(ripple-.5);
+          diffuseColor.rgb=mix(diffuseColor.rgb,glass,.92*glaze);
+          // In the summer snow, meltwater gathers into darker runnels
+          // between warm granular ridges, with isolated wet highlights.
+          float wet=surface.y;
+          float water=smoothstep(.46,.79,.46*striae+.34*wind+.2*pillows);
+          float grit=smoothstep(.62,.94,crystals)*(.2+.73*coarse);
+          vec3 granular=vec3(1.035,.938,.786)*(.925+.28*(fine-.5)+.3*(ripple-.5)-grit*.37);
+          granular=mix(granular,vec3(.37,.63,.67),water*.64);
+          granular+=.38*cuts+.31*sun+.37*sheen*water+sparkle*.38;
+          diffuseColor.rgb=mix(diffuseColor.rgb,granular,wet*.96);
+        }
+        if(surface.z>0.){
+          float rib=sampleSnow(vec2((p.x+.56*p.y)*107.+17.*wind,p.y*6.));
+          diffuseColor.rgb+=surface.z*((rib-.5)*.38+.13*relief-vec3(.15,.073,.017));
+        }
+        if(surface.w>0.) {
+          float crown=smoothstep(.23,.84,surface.w);
+          diffuseColor.rgb+=smoothstep(.0,.15,surface.w)*mix(vec3(-.21,-.13,-.052),vec3(.13,.085,.035),crown);
+        }
+        // Faint arcs from previous skiers lead through each pair. The
+        // short patch of course dye spans only the clear gate opening.
+        if(line.z>0.){
+          float dx=line.x;
+          float turn=abs(dx+.5*(wind-.5));
+          float cuts=rut(dx+.49*(wind-.5),128.,.082)+rut(dx-1.12+.25*wind,128.,.096);
+          float wear=(1.-smoothstep(.4,2.9,turn))*(.025+.12*coarse);
+          diffuseColor.rgb+=line.z*(.17*cuts-wear)*vec3(1.,.73,.38);
+          float gate=1.-smoothstep(${(GATE_WIDTH / 2 - 0.2).toFixed(1)},${(GATE_WIDTH / 2).toFixed(1)},abs(dx));
+          float stripe=smoothstep(1.08,1.59,abs(line.y)+.26*(coarse-.5));
+          vec3 paint=line.y>0.?vec3(.89,.085,.03):vec3(.015,.26,.73);
+          diffuseColor.rgb=mix(diffuseColor.rgb,paint,gate*stripe*(.46+.34*wind));
+          float boundary=1.-smoothstep(.12,.38+fwidth(cover.z),abs(abs(cover.z)-21.5));
+          diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.06,.35,.77),line.z*boundary*(.44+.31*coarse));
+        }
         // Painted edges make both lips readable from the flat bottom.
         float rim=abs(abs(cover.z)-${PIPE_LIP.toFixed(1)});
         float dye=(1.-smoothstep(.075,.18+fwidth(cover.z),rim))*smoothstep(.55,.79,cover.w);

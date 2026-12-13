@@ -129,19 +129,36 @@ export async function loadGame(
     const intro = 1 - smooth(0, 0.46, launch)
     skier.pose(run, time, intro)
     spray(run, dt, time, intro, canvas.height)
-    const { powder, cliffs } = chase.update(camera, run, dt, launch)
+    const { powder, cliffs, ice, slush, wind } = chase.update(
+      camera,
+      run,
+      dt,
+      launch,
+    )
     sky.follow(
       camera,
       0.24 * Math.sin(run.d * 0.0015) + 0.2 * Math.sin(run.x * 0.002),
     )
-    const squall = smooth(0.04, 0.96, powder)
+    const squall = smooth(0.04, 0.96, powder + 0.63 * wind + 0.32 * ice)
+    sky.climate.value.set(ice, slush, wind)
     sky.squall.value = squall
     fog.color.copy(clear).lerp(storm, squall)
-    fog.near = 36 - 17 * squall
+    fog.near = 36 - 17 * squall + 11 * slush
     fog.far =
-      mix(compact ? 127 : 164, compact ? 79 : 96, powder) * (1 - 0.064 * detail)
-    light.intensity = 3.15 + warmth * 0.22 - 2.31 * squall - 0.26 * cliffs
-    bounce.intensity = 0.85 + 0.17 * squall
+      mix(
+        compact ? 127 : 164,
+        compact ? 79 : 96,
+        powder + 0.46 * wind + 0.26 * ice,
+      ) *
+      (1 - 0.064 * detail)
+    light.intensity =
+      3.15 +
+      warmth * 0.22 -
+      2.31 * squall -
+      0.26 * cliffs +
+      0.32 * slush -
+      0.3 * ice
+    bounce.intensity = 0.85 + 0.17 * squall + 0.12 * slush
     sky.time.value = time
     world.update(
       run.x,

@@ -15,7 +15,9 @@ self.onmessage = ({ data }: MessageEvent<TileJob>) => {
       color.buffer,
       uv.buffer,
       snowpack.buffer,
+      surface.conditions.buffer,
       indices.buffer,
+      ...(surface.race ? [surface.race.buffer] : []),
     ],
   })
 }

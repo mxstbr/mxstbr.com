@@ -7,9 +7,11 @@ export class ChaseCamera {
   private pan = 0
   private offset = 0
   private pace = 0
+  private lens = 0
   private straight = 0
   private steep = 0
   private low = 0
+  private racing = 0
   private pitch = 0.34
   private elevation: number
   private lastY: number
@@ -23,7 +25,10 @@ export class ChaseCamera {
   update(camera: PerspectiveCamera, run: Run, dt: number, elapsed: number) {
     const intro = 1 - smooth(0, 1.22, elapsed)
     const { height, trail } = run.mountain
-    const { powder, cliffs, park } = trail(run.x, run.d)
+    const { powder, cliffs, park, ice, slush, wind, bumps, relief } = trail(
+      run.x,
+      run.d,
+    )
     const narrow = 1 - smooth(0.48, 1.46, camera.aspect)
     const portrait = camera.aspect < 0.85
 
@@ -31,15 +36,23 @@ export class ChaseCamera {
     // traverse calls for a pan. Narrow screens need more of the path in view.
     const opening = (portrait ? 0.018 : 0.21) * intro
     if (intro === 1) this.heading = -opening
-    const angle = Math.abs(run.yaw)
+    const angle = Math.abs(run.heading)
     const arc = smooth(mix(0.34, 0.175, narrow), MAX_YAW, angle)
-    const aim =
-      Math.sign(run.yaw) *
+    const follow =
+      Math.sign(run.heading) *
       mix(0.3, 0.55, narrow) *
       mix(arc, angle / MAX_YAW, 0.23 * narrow)
+    // Look across the course as the skier crosses a gate. In portrait,
+    // following the outgoing skis here would hide the next pair of flags.
+    const across = run.race ? run.x - run.race.course.x : 0
+    const racing =
+      narrow * this.racing * (1 - smooth(16, 30, Math.abs(across))) * 0.9
+    const anticipate = across + Math.sin(run.heading) * run.speed * 0.06
+    const aim = mix(follow, clamp(-anticipate * 0.023, -0.35, 0.35), racing)
     const limit = mix(0.3, 0.69, narrow)
     // Anticipate a reversal on a phone before the skis cross the frame.
-    const lead = 0.46 * narrow * run.yawRate * smooth(0.12, 0.5, angle)
+    const lead =
+      (1 - racing) * 0.46 * narrow * run.yawRate * smooth(0.12, 0.5, angle)
     this.pan = damp(
       this.pan,
       clamp((aim - opening - this.heading) * 4.4 + lead, -limit, limit),
@@ -52,7 +65,7 @@ export class ChaseCamera {
     const orbit = this.heading + opening
     this.offset = damp(
       this.offset,
-      Math.sin(run.yaw - orbit) * mix(-0.023 * run.speed, 1.05, narrow),
+      Math.sin(run.heading - orbit) * mix(-0.023 * run.speed, 1.05, narrow),
       7.5,
       dt,
     )
@@ -65,14 +78,24 @@ export class ChaseCamera {
       -dt * 0.32,
       dt * 0.32,
     )
+    // Give the fastest part of the run more peripheral vision. Settle
+    // back slowly so a short adjustment doesn't pulse the field of view.
+    this.lens += clamp(
+      damp(this.lens, smooth(9, 48, run.speed), 1.55, dt) - this.lens,
+      -0.155 * dt,
+      0.19 * dt,
+    )
     this.straight = damp(this.straight, run.rush, 2.7, dt)
     this.low = damp(this.low, run.skid, 9, dt)
+    // Acquire the next pair of flags over the skier's shoulder.
+    this.racing = damp(this.racing, run.race ? 1 : 0, 3.6, dt)
     const behind = mix(
       5.1 -
         0.72 * this.pace -
         0.95 * this.straight -
         0.25 * this.low +
-        0.95 * narrow,
+        0.95 * narrow +
+        0.38 * this.racing,
       portrait ? 5.35 : 4.48,
       intro,
     )
@@ -80,12 +103,13 @@ export class ChaseCamera {
     const cos = Math.cos(orbit)
     const camX = -sin * behind + cos * this.offset
     const camZ = cos * behind + sin * this.offset
-    const base = height(run.x + camX, run.d - camZ) - run.y
+    const under = trail(run.x + camX, run.d - camZ)
+    const base = height(run.x + camX, run.d - camZ, under) - run.y
 
     // Look through the next section so a drop rolls into view before
     // takeoff. Minor bumps and changes of direction shouldn't nod the view.
-    const dx = Math.sin(run.yaw),
-      dd = Math.cos(run.yaw)
+    const dx = Math.sin(run.heading),
+      dd = Math.cos(run.heading)
     let drop = 0
     for (let distance = 10; distance <= 40; distance += 10) {
       const ahead = height(run.x + dx * distance, run.d + dd * distance)
@@ -98,28 +122,29 @@ export class ChaseCamera {
       0.7 * this.pace -
       1.1 * this.straight -
       0.58 * this.low +
-      this.steep * (1.1 + 2.55 * cliffs)
+      this.steep * (1.1 + 2.55 * cliffs) +
+      1.28 * this.racing +
+      0.8 * bumps +
+      0.39 * wind
 
     // Follow vertical travel in world space. Let the legs absorb the snow
     // texture, and leave enough clearance to float over a lip on landing.
-    const target = Math.max(base + 0.83, rise)
+    // Keep the horizon steady over the mogul tops and wind crust.
+    // Test clearance against the real snow, including each crest, below.
+    const anchor = run.y - relief * (1 - run.hang)
+    const target = Math.max(run.y + base - under.relief + 0.83, anchor + rise)
     if (dt > 0) {
       // A fast touchdown can remove the whole vertical component in a
       // single step. Let the knees take the hit without diving below the skier.
-      const vertical = (run.y - this.lastY) / dt
+      const vertical = (anchor - this.lastY) / dt
       this.velocity = clamp(
         damp(this.velocity, vertical, 8, dt),
         vertical - 5,
         vertical + 7,
       )
     }
-    this.lastY = run.y
-    this.elevation = damp(
-      this.elevation + this.velocity * dt,
-      run.y + target,
-      8,
-      dt,
-    )
+    this.lastY = anchor
+    this.elevation = damp(this.elevation + this.velocity * dt, target, 8, dt)
     // A lip can sit between the chase position and a skier cutting off
     // the side of a ramp. Keep the line to the boots above the surface.
     let clearance = base + 0.64
@@ -147,9 +172,10 @@ export class ChaseCamera {
       0.36 * dt,
     )
     const fov =
-      62 +
-      this.pace * 14 +
-      (15 - this.pace * 4) * narrow +
+      60.5 +
+      this.lens * 23.5 +
+      (16.5 - this.lens * 9.5) * narrow +
+      3 * narrow * this.racing +
       clamp(0.51 - camera.aspect, 0, 0.12) * 66
     camera.fov = mix(fov, portrait ? 61 : 48, intro)
     camera.position.set(camX, level, camZ)
@@ -161,6 +187,6 @@ export class ChaseCamera {
     )
     camera.updateProjectionMatrix()
     camera.updateMatrixWorld()
-    return { powder, cliffs }
+    return { powder, cliffs, ice, slush, wind }
   }
 }

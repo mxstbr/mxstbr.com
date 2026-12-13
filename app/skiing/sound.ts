@@ -1,7 +1,7 @@
 import { MAX_SPEED, type Run } from './physics'
 import { clamp, smooth, type Prop } from './mountain'
 
-// Layer low, turbulent wind with the higher hiss of the skis' edges.
+// Independent, overlapping beds of wind, ski contact and displaced snow.
 export function sound(context: AudioContext) {
   const data = context.createBuffer(
     1,
@@ -10,19 +10,23 @@ export function sound(context: AudioContext) {
   )
   const samples = data.getChannelData(0)
   for (let i = 0; i < samples.length; i++) samples[i] = Math.random() * 2 - 1
-  function channel(filterType: BiquadFilterType, spatial = false) {
+  // Read different sections of the loop to keep the layers uncorrelated.
+  let offset = 0
+  function channel(filterType: BiquadFilterType, spatial = false, q = 1) {
     const source = context.createBufferSource()
     source.buffer = data
     source.loop = true
     const filter = context.createBiquadFilter()
     filter.type = filterType
+    filter.Q.value = q
     const volume = context.createGain()
     volume.gain.value = 0
     const stereo = spatial ? context.createStereoPanner() : undefined
     source.connect(filter).connect(volume)
     if (stereo) volume.connect(stereo).connect(context.destination)
     else volume.connect(context.destination)
-    source.start(0, spatial ? 1.5 : 0)
+    source.start(0, offset)
+    offset += 0.317
     return (level: number, hz: number, pan = 0) => {
       const now = context.currentTime
       volume.gain.setTargetAtTime(level, now, spatial ? 0.026 : 0.07)
@@ -31,17 +35,32 @@ export function sound(context: AudioContext) {
     }
   }
   const wind = channel('lowpass'),
-    carve = channel('bandpass'),
-    powder = channel('lowpass'),
+    edgeHiss = channel('bandpass', true, 1.55),
+    loose = channel('bandpass', true, 0.8),
+    powder = channel('lowpass', true, -1),
+    rattle = channel('bandpass', true, 2.1),
+    blade = channel('bandpass', true, 3.8),
+    melt = channel('bandpass', true, 0.73),
     thump = channel('lowpass'),
     pass = channel('bandpass', true)
   let score = 0
   function update(p: Run, near: Prop[]) {
     const speed = p.speed / MAX_SPEED
-    const edge = p.turnLoad + p.braking * 0.62 + p.skid * 0.84
+    const { ice, slush, wind: ridge, bumps, hump } = p.snow
+    const gust = ridge * (0.71 + 0.29 * Math.sin(p.d * 0.081 + 0.023 * p.x))
+    const edge = clamp(
+      p.turnLoad + 0.19 * p.flex + p.braking * 0.62 + p.skid * 0.84,
+    )
     wind(
-      speed * (0.49 + 0.22 * p.rush),
-      135 + speed * 390 + 330 * p.rush + 45 * Math.sin(context.currentTime * 4),
+      speed *
+        (0.43 + 0.24 * p.rush + 0.13 * p.rebound + 0.32 * gust) *
+        (1 - 0.24 * p.turnLoad),
+      135 +
+        speed * 390 +
+        330 * p.rush +
+        175 * p.rebound +
+        327 * gust +
+        45 * Math.sin(context.currentTime * 4),
     )
     // Locate the nearest passing trunk or rock in ski coordinates. The
     // hiss drops in pitch as it passes and stays on that side of the mix.
@@ -71,19 +90,66 @@ export function sound(context: AudioContext) {
     )
     const { depth, groomed, tracked } = p.snow
     const sliding = p.airborne ? 0 : Math.min(1, speed * 1.22)
-    const chatter = tracked * Math.sin(p.distance * 1.35) * 0.16
-    carve(
+    const outside = -0.62 * p.turn
+    // Hard corduroy zips under a loaded edge. The softer, lower band
+    // carries the sound of a loose surface through the transition.
+    const cut = groomed * (1 - depth)
+    const grain = Math.sin(p.distance * 1.73) * Math.sin(p.distance * 0.81)
+    edgeHiss(
       sliding *
-        (0.043 + 0.13 * edge) *
-        (0.94 + 0.3 * groomed - 0.68 * depth + chatter),
-      1440 + edge * 970 + 580 * groomed - p.skid * 1420,
+        cut *
+        (0.058 +
+          0.219 * edge +
+          0.048 * Math.abs(p.chatter) -
+          0.058 * p.rebound * edge),
+      2040 + speed * 1280 + edge * 860 + 420 * p.flex + 160 * grain,
+      outside,
     )
+    loose(
+      sliding *
+        (1 - cut) *
+        (1 - 0.65 * ice - 0.49 * slush) *
+        (1 - 0.91 * depth) *
+        (0.069 + 0.122 * edge) *
+        (1 + 0.16 * grain),
+      920 + speed * 580 + edge * 320 - 180 * depth,
+      outside * 0.63,
+    )
+    // A deep turn throws a broad, muffled rush past the outside ear.
+    const plume = clamp(0.37 + 0.8 * edge + 0.2 * p.release + 0.18 * p.rebound)
     powder(
-      sliding * ((0.16 + 0.38 * edge) * depth + p.skid * 0.39),
-      465 + 120 * speed + 180 * edge,
+      sliding * ((0.15 + 0.84 * plume ** 2) * depth + p.skid * 0.39),
+      295 + 135 * speed + 255 * plume + 58 * grain,
+      outside,
+    )
+    // A hard, narrow rasp over polished ice. Wet granular snow breaks
+    // into slower, irregular bursts as the shovels push water aside.
+    blade(
+      sliding * ice * (0.063 + 0.32 * edge + 0.068 * grain),
+      2850 + 1460 * speed + 730 * edge + 350 * grain,
+      outside,
+    )
+    melt(
+      sliding *
+        slush *
+        (0.15 + 0.18 * edge) *
+        (0.81 + 0.33 * grain + 0.19 * Math.sin(p.distance * 0.62)),
+      645 + 290 * speed + 145 * grain,
+      outside * 0.74,
+    )
+    // Ruts and flat-ski chatter interrupt the contact with short rasps.
+    const rough =
+      tracked * clamp(0.55 + 0.55 * grain + 0.36 * Math.sin(p.distance * 2.45))
+    rattle(
+      sliding * (0.145 * rough * (0.44 + edge) + 0.15 * p.chatter ** 2),
+      440 + 810 * speed + 350 * rough,
+      0.45 * p.chatter + outside * 0.45,
     )
     thump(
-      (p.impact ** 3 + 0.71 * p.snowImpact) * (0.82 - 0.28 * depth),
+      (p.impact ** 3 +
+        0.71 * p.snowImpact +
+        0.54 * sliding * bumps * hump ** 3) *
+        (0.82 - 0.28 * depth),
       185 - p.skid * 49,
     )
     if (score < p.points) {
