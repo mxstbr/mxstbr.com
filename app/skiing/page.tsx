@@ -122,9 +122,11 @@ export default function Skiing() {
   useEffect(() => {
     if (!seed) return
     const controller = new AbortController()
+    let prepareAudio = true
     try {
       setBest(Number(localStorage.getItem('fall-line:best')) || 0)
-      setMuted(localStorage.getItem('fall-line:muted') === '1')
+      prepareAudio = localStorage.getItem('fall-line:muted') !== '1'
+      setMuted(!prepareAudio)
     } catch {}
     setCanExpand(document.fullscreenEnabled)
     function screen() {
@@ -168,6 +170,7 @@ export default function Skiing() {
         })
       },
       controller.signal,
+      prepareAudio,
     )
       .then((instance) => {
         if (!instance) return

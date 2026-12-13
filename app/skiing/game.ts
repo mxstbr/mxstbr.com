@@ -1,4 +1,5 @@
 import { sound } from './sound'
+import { FrameBudget } from './frame-budget'
 import { effects } from './effects'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -15,6 +16,7 @@ export async function loadGame(
   seed: number,
   hud: (run: Run) => void,
   signal: AbortSignal,
+  prepareAudio = false,
 ) {
   const { scene: models } = await new GLTFLoader().loadAsync(
     '/skiing/alpine.glb',
@@ -75,13 +77,35 @@ export async function loadGame(
   const grain = noiseMap(slope)
   const sky = horizon(grain, slope, sun)
   const skier = athlete(models)
-  const spray = effects(scene, slope)
-  const world = createTerrain(scene, models, grain, slope)
+  const spray = effects(scene, slope, grain)
+  const world = createTerrain(
+    scene,
+    models,
+    grain,
+    slope,
+    !!renderer.getContextAttributes()?.antialias,
+  )
   scene.add(sky.vista, skier.root)
+  const programs = renderer.compileAsync(scene, camera)
   let run = new Run(slope)
   let audio: ReturnType<typeof sound> | undefined
+  // Opening the output device can take hundreds of milliseconds. Prepare
+  // a suspended context while loading. User input starts playback.
+  let context: AudioContext | undefined
+  function openAudio() {
+    if (!context && window.AudioContext) {
+      try {
+        context = new AudioContext()
+      } catch {
+        // Sound is optional, even when the browser advertises Web Audio.
+      }
+    }
+    return context
+  }
+  if (prepareAudio) void openAudio()?.suspend()
   let mode: Mode = 'ready'
   const input = controls()
+  const budget = new FrameBudget()
   let intro = 1,
     heading = 0,
     pitch = 0.34,
@@ -90,24 +114,25 @@ export async function loadGame(
     frameId = 0,
     cameraY = run.y + 2.15,
     steep = 0,
-    bank = 0
+    bank = 0,
+    lensSpeed = run.speed,
+    low = 0,
+    detail = 0
   function resize() {
     const w = canvas.clientWidth,
       h = canvas.clientHeight
+    if (!w || !h) return
     camera.aspect = w / h
-    renderer.setPixelRatio(
-      Math.min(
-        devicePixelRatio,
-        1.75,
-        Math.sqrt((compact ? 1450000 : 3200000) / (w * h)),
-      ),
-    )
-    renderer.setSize(w, h, false)
+    const scale = budget.pixelRatio(w * h, devicePixelRatio, compact)
+    renderer.setDrawingBufferSize(w, h, scale)
   }
   resize()
   window.addEventListener('resize', resize)
   function draw(dt: number) {
-    const speed = smooth(5, 41, run.speed)
+    lensSpeed = damp(lensSpeed, run.speed, 6, dt)
+    low = damp(low, run.skid, 9, dt)
+    const speed = smooth(5, 41, lensSpeed)
+    detail = damp(detail, budget.level, 1.9, dt)
     const portrait = camera.aspect < 0.85
     skier.pose(run, time, intro)
     spray(run, dt, time, intro, canvas.height)
@@ -120,13 +145,12 @@ export async function loadGame(
     const orbit =
       heading + bank * mix(-0.023, 0.148, smooth(0.36, 0.93, camera.aspect))
     const behind = mix(
-      4.76 + 0.29 * speed + (portrait ? 0.31 : 0),
+      4.76 + 0.29 * speed - 0.34 * low + (portrait ? 0.31 : 0),
       portrait ? 5.35 : 4.48,
       intro,
     )
     const camX = -Math.sin(orbit) * behind
     const camZ = Math.cos(orbit) * behind
-    world.update(run.x, run.d, run.y, time, camX, camZ, compact)
     const base = height(run.x + camX, run.d - camZ) - run.y
     const { powder, cliffs } = trail(run.x, run.d)
     // Look through the next second of terrain. A narrow lip should roll
@@ -143,6 +167,7 @@ export async function loadGame(
       2.62 +
         camZ * 0.25 -
         speed * 0.23 -
+        0.61 * low -
         0.2 * run.tuck +
         steep * (1.1 + 2.55 * cliffs),
       portrait ? 2.31 : 2.15,
@@ -161,7 +186,7 @@ export async function loadGame(
     )
     const level = mix(Math.max(base + 0.72, cameraY - run.y, 2.72), rise, intro)
     const targetPitch =
-      Math.atan((level - 0.83) / behind) - 0.156 + steep * 0.084
+      Math.atan((level - 0.83 + 0.49 * low) / behind) - 0.156 + steep * 0.084
     pitch = damp(pitch, targetPitch, 9, dt)
     camera.fov = mix(
       56 + speed * 16 + run.tuck * 2 + (portrait ? 8 : 0),
@@ -176,17 +201,29 @@ export async function loadGame(
       'YXZ',
     )
     camera.updateProjectionMatrix()
-    sky.vista.position.copy(camera.position)
-    sky.ridges.rotation.y =
-      0.24 * Math.sin(run.d * 0.0015) + 0.2 * Math.sin(run.x * 0.002)
+    camera.updateMatrixWorld()
+    sky.follow(
+      camera,
+      0.24 * Math.sin(run.d * 0.0015) + 0.2 * Math.sin(run.x * 0.002),
+    )
     const squall = smooth(0.04, 0.96, powder)
     sky.squall.value = squall
     fog.color.copy(clear).lerp(storm, squall)
     fog.near = 36 - 17 * squall
-    fog.far = mix(compact ? 127 : 164, compact ? 79 : 96, powder)
+    fog.far =
+      mix(compact ? 127 : 164, compact ? 79 : 96, powder) * (1 - 0.064 * detail)
     light.intensity = 3.15 + warmth * 0.22 - 2.31 * squall - 0.26 * cliffs
     bounce.intensity = 0.85 + 0.17 * squall
     sky.time.value = time
+    world.update(
+      run.x,
+      run.d,
+      run.y,
+      time,
+      camera,
+      fog.far,
+      (compact ? 29 : 43) - detail * 3.6,
+    )
     renderer.render(scene, camera)
     if (mode === 'playing') {
       if (audio?.context.state === 'running') audio.update(run)
@@ -195,12 +232,13 @@ export async function loadGame(
   }
 
   function loop(now: number) {
-    const dt = Math.min((now - previous) / 1000, 0.09)
+    const dt = previous ? Math.min((now - previous) / 1000, 0.09) : 1 / 60
     previous = now
     frameId = requestAnimationFrame(loop)
     if (mode === 'paused' || document.hidden) return
     time += dt
     if (mode === 'playing') {
+      if (!run.fall && !run.airborne && budget.sample(dt)) resize()
       intro = damp(intro, 0, 3.65, dt)
       // Consume the whole display frame to avoid duplicate poses on high
       // refresh displays. Keep individual contact steps below 1/120 s.
@@ -209,8 +247,11 @@ export async function loadGame(
     }
     draw(dt)
   }
-  draw(0)
-  frameId = requestAnimationFrame(loop)
+  await programs
+  if (!signal.aborted) {
+    draw(0)
+    frameId = requestAnimationFrame(loop)
+  }
   return {
     input,
     audio(enabled: boolean) {
@@ -218,18 +259,22 @@ export async function loadGame(
         void audio?.context.suspend()
         return
       }
-      if (window.AudioContext) {
-        audio ??= sound()
-        void audio.context.resume()
+      const output = openAudio()
+      if (output) {
+        audio ??= sound(output)
+        void output.resume()
       }
     },
     mode(next: Mode, reset = false) {
       mode = next
+      previous = 0
       Object.assign(input, controls())
       if (mode === 'ready' || reset) {
         run = new Run(slope)
         cameraY = run.y + 2.15
         steep = 0
+        lensSpeed = run.speed
+        low = 0
         bank = 0
         heading = 0
         pitch = 0.34
@@ -239,7 +284,8 @@ export async function loadGame(
 
     dispose() {
       cancelAnimationFrame(frameId)
-      void audio?.context.close()
+      world.dispose()
+      void context?.close()
       window.removeEventListener('resize', resize)
       const materials = new Set<T.Material>()
       for (const obj of [scene, models]) {

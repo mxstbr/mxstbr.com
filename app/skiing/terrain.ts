@@ -9,85 +9,15 @@ import {
 } from './mountain'
 import { snowMaterial } from './sky'
 
-const side = TILE + 1
-function tile(
-  x: number,
-  d: number,
-  material: T.Material,
-  props: Prop[],
-  mountain: Mountain,
-) {
-  const { height, snow, trail, steepRow } = mountain
+import { buildSurface, type TileJob, type Surface } from './surface'
+
+function tile(data: Surface, material: T.Material) {
+  const { pos, norm, color, uv, snowpack, indices, min, max } = data
   const geometry = new T.BufferGeometry()
-  // Resolve the near-vertical faces more finely in the downhill direction.
-  const resolution = steepRow(d) && d % 160 >= 32 && d % 160 < 128 ? 3 : 1
-  const rows = TILE * resolution + 1
-  const count = rows * side
-  const pos = new Float32Array(count * 3),
-    norm = new Float32Array(count * 3)
-  const snowpack = new Float32Array(count * 3),
-    uv = new Float32Array(count * 2),
-    color = new Float32Array(count * 3)
-  const indices = new Uint16Array((rows - 1) * TILE * 6)
-  const values = new Float64Array((rows + 2) * (side + 2))
-  let offset = 0
-  for (let j = -1; j <= rows; j++)
-    for (let i = -1; i <= side; i++) {
-      const X = x + i,
-        D = d + j / resolution
-      const surface = trail(X, D)
-      values[offset++] = height(X, D, surface)
-      if (i < 0 || i >= side || j < 0 || j >= rows) continue
-      const pack = snow(X, D, surface)
-      const k = (i + j * side) * 3
-      color[k + 1] = pack.groomed
-      snowpack[k] = pack.depth
-      snowpack[k + 1] = pack.tracked
-      snowpack[k + 2] = pack.across
-    }
-  offset = 0
-  for (let j = 0; j < rows; j++)
-    for (let i = 0; i < side; i++) {
-      const k = (j + 1) * (side + 2) + i + 1
-      const a = i + j * side,
-        b = a + side
-      const dx = (values[k + 1] - values[k - 1]) / 2
-      const dz =
-        (values[k + side + 2] - values[k - side - 2]) * 0.5 * resolution
-      const l = Math.hypot(dx, 1, dz)
-      const v = j / resolution
-      pos.set([i, values[k] + d * SLOPE, -v], a * 3)
-      norm.set([-dx / l, 1 / l, dz / l], a * 3)
-      uv.set([(x % 4096) + i, (d % 4096) + v], a * 2)
-      color[3 * a] = smooth(1.22, 2.26, l - 1 / l)
-      if (j < rows - 1 && i < TILE) {
-        indices.set([a, a + 1, b, b, a + 1, b + 1], offset)
-        offset += 6
-      }
-    }
-  // Soft blue contact occlusion under the canopy and at rock bases.
-  for (const p of props) {
-    if (!p.radius) continue
-    const ix = p.x - x,
-      jx = p.d - d
-    const r = Math.min(2.5, 0.9 + p.scale * 1.46)
-    for (
-      let j = Math.max(0, Math.ceil((jx - r) * resolution));
-      j < rows && j <= (jx + r) * resolution;
-      j++
-    )
-      for (
-        let i = Math.max(0, Math.ceil(ix - r));
-        i < side && i <= ix + r;
-        i++
-      ) {
-        const k = (i + j * side) * 3 + 2
-        color[k] = Math.max(
-          color[k],
-          1 - smooth(0, r, Math.hypot(i - ix, j / resolution - jx)),
-        )
-      }
-  }
+  geometry.boundingSphere = new T.Sphere(
+    new T.Vector3(TILE / 2, (min + max) / 2, -TILE / 2),
+    Math.hypot(TILE / Math.SQRT2, (max - min) / 2),
+  )
   geometry.setAttribute('position', new T.BufferAttribute(pos, 3))
   geometry.setAttribute('normal', new T.BufferAttribute(norm, 3))
   geometry.setAttribute('color', new T.BufferAttribute(color, 3))
@@ -104,8 +34,13 @@ export function createTerrain(
   models: T.Group,
   grain: T.Texture,
   mountain: Mountain,
+  antialias: boolean,
 ) {
-  const { height, lift, trail, scatter } = mountain
+  const { height, lift, seed } = mountain
+  const view = new T.Frustum()
+  const projection = new T.Matrix4()
+  const chaseDepth = { value: 5.7 }
+  const bounds = new T.Sphere()
   const snow = snowMaterial(grain)
   const tiles = new Map<
     string,
@@ -123,6 +58,8 @@ export function createTerrain(
     new T.CylinderGeometry(0.34, 0.49, 1, 10).translate(0, 0.48, 0),
     new T.MeshLambertMaterial({ color: 0x40516a }),
   )
+  // Use the same two-sided shadow program as the rest of the lift.
+  pylon.material.shadowSide = T.DoubleSide
   const second = wires.clone()
   scene.add(wires, second)
 
@@ -132,14 +69,15 @@ export function createTerrain(
     const source = (models.getObjectByName(name) as T.Mesh)
       .material as T.MeshStandardMaterial
     const material = source.clone()
+    material.alphaToCoverage = antialias
     if (material.map) {
       material.transparent = false
       material.depthWrite = true
       material.alphaTest = 0.37
-      material.alphaToCoverage = true
     }
     material.customProgramCacheKey = () => name
     material.onBeforeCompile = (shader) => {
+      shader.uniforms.chaseDepth = chaseDepth
       shader.vertexShader =
         'attribute float coverage; varying float vCoverage;\n' +
         shader.vertexShader.replace(
@@ -147,14 +85,29 @@ export function createTerrain(
           '#include <begin_vertex>\nvCoverage=coverage;',
         )
       shader.fragmentShader =
-        'varying float vCoverage;\n' +
+        'uniform float chaseDepth; varying float vCoverage;\n' +
         shader.fragmentShader.replace(
-          '#include <clipping_planes_fragment>',
+          '#include <alphatest_fragment>',
           `
-        #include <clipping_planes_fragment>
-        if(abs(vCoverage)<1.){
-          float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
-          if(vCoverage<0.?grain<1.+vCoverage:grain>=vCoverage)discard;
+        #include <alphatest_fragment>
+        float cover=vCoverage;
+        // Low branches can cross the sight line well before the trunk.
+        // Soften obstructions in a small cone around the chase target.
+        if(vViewPosition.z<chaseDepth){
+          vec2 ray=vViewPosition.xy/max(.01,vViewPosition.z)-vec2(0.,.15);
+          float clear=smoothstep(.14,.38,length(ray));
+          cover=min(cover,mix(clear,1.,smoothstep(chaseDepth-.55,chaseDepth,vViewPosition.z)));
+        }
+        if(abs(cover)<1.){
+          #ifdef ALPHA_TO_COVERAGE
+            if(vViewPosition.z<13.){
+              diffuseColor.a*=cover;
+            }else
+          #endif
+          {
+            float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
+            if(cover<0.?grain<1.+cover:grain>=cover)discard;
+          }
         }
       `,
         )
@@ -192,6 +145,50 @@ export function createTerrain(
     birch = scenery('Birch'),
     granite = scenery('Granite')
 
+  function batchFor(name: string, masked: boolean) {
+    let batch = instances.get(name)
+    if (!batch) {
+      const model =
+        name === 'Pylon' ? pylon : (models.getObjectByName(name) as T.Mesh)
+      batch = new T.InstancedMesh(
+        model.geometry,
+        !masked
+          ? model.material
+          : name === 'Granite' || name === 'Buttress'
+            ? granite
+            : model.material instanceof T.MeshStandardMaterial &&
+                model.material.map
+              ? foliage
+              : birch,
+        name.endsWith('Far') ? 768 : 240,
+      )
+      if (masked) {
+        batch.geometry.setAttribute(
+          'coverage',
+          new T.InstancedBufferAttribute(
+            new Float32Array(batch.instanceMatrix.count),
+            1,
+          ).setUsage(T.DynamicDrawUsage),
+        )
+      }
+      batch.count = 0
+      batch.visible = false
+      batch.castShadow = !name.endsWith('Far')
+      batch.receiveShadow = batch.castShadow
+      batch.frustumCulled = false
+      batch.instanceMatrix.setUsage(T.DynamicDrawUsage)
+      instances.set(name, batch)
+      scene.add(batch)
+    }
+    return batch
+  }
+
+  // Include each distinct material in the initial shader compilation.
+  // A new biome can then reuse the programs for its trees, lift and flags.
+  for (const name of ['Pine', 'Birch', 'Granite']) batchFor(name, true)
+  for (const name of ['Start', 'Pylon', 'Gondola', 'Tower'])
+    batchFor(name, false)
+
   function put(
     name: string,
     x: number,
@@ -202,39 +199,7 @@ export function createTerrain(
     h = s,
     coverage?: number,
   ) {
-    let batch = instances.get(name)
-    if (!batch) {
-      const model =
-        name === 'Pylon' ? pylon : (models.getObjectByName(name) as T.Mesh)
-      batch = new T.InstancedMesh(
-        model.geometry,
-        coverage === undefined
-          ? model.material
-          : name === 'Granite' || name === 'Buttress'
-            ? granite
-            : model.material instanceof T.MeshStandardMaterial &&
-                model.material.map
-              ? foliage
-              : birch,
-        name.endsWith('Far') ? 2100 : 400,
-      )
-      if (coverage !== undefined) {
-        batch.geometry.setAttribute(
-          'coverage',
-          new T.InstancedBufferAttribute(
-            new Float32Array(batch.instanceMatrix.count),
-            1,
-          ),
-        )
-      }
-      batch.count = 0
-      batch.castShadow = !name.endsWith('Far')
-      batch.receiveShadow = batch.castShadow
-      batch.frustumCulled = false
-      batch.instanceMatrix.setUsage(T.DynamicDrawUsage)
-      instances.set(name, batch)
-      scene.add(batch)
-    }
+    const batch = batchFor(name, coverage !== undefined)
     if (batch.count >= batch.instanceMatrix.count) return
     matrix.position.set(x, y, z)
     matrix.scale.set(s, h, s)
@@ -255,65 +220,128 @@ export function createTerrain(
 
   let oldX = Infinity,
     oldD = Infinity
-  const pending: { x: number; d: number; key: string }[] = []
-  function build(tx: number, td: number, key: string) {
-    const x = tx * TILE,
-      d = td * TILE
-    const props = scatter(tx, td)
-    const mesh = tile(x, d, snow, props, mountain)
+  const pending: (TileJob & { priority: number })[] = []
+  const wanted = new Set<string>()
+  const busy = new Set<string>()
+  let worker: Worker | undefined
+
+  function install(key: string, data: Surface) {
+    const { tx, td, props } = data
+    const mesh = tile(data, snow)
     scene.add(mesh)
-    tiles.set(key, { mesh, x, d, props })
+    tiles.set(key, { mesh, props, x: tx * TILE, d: td * TILE })
+  }
+
+  // Bound the queue so a restart or a sharp traverse can reprioritize
+  // the next batch. Never use a stale result to replace a live tile.
+  function dispatch() {
+    while (worker && pending.length && busy.size < 3) {
+      const job = pending.pop()!
+      busy.add(job.tx + ',' + job.td)
+      worker.postMessage(job)
+    }
+  }
+  function dispose() {
+    worker?.terminate()
+    worker = undefined
+    busy.clear()
+  }
+  if (typeof Worker !== 'undefined') {
+    try {
+      worker = new Worker(new URL('./terrain-worker.ts', import.meta.url))
+      worker.onmessage = ({ data }: MessageEvent<Surface>) => {
+        const key = data.tx + ',' + data.td
+        busy.delete(key)
+        if (wanted.has(key) && !tiles.has(key)) install(key, data)
+        dispatch()
+      }
+      worker.onerror = (event) => {
+        event.preventDefault()
+        dispose()
+        oldX = Infinity
+      }
+    } catch {
+      // Restrictive browser policies may block workers. Stream locally.
+      dispose()
+    }
   }
   function update(
     x: number,
     d: number,
     y: number,
     time: number,
-    camX: number,
-    camZ: number,
-    compact: boolean,
+    camera: T.PerspectiveCamera,
+    far: number,
+    detail: number,
   ) {
     const tx = Math.floor(x / TILE),
       td = Math.floor(d / TILE)
+    const { x: camX, z: camZ } = camera.position
+    const eye = camera.matrixWorldInverse.elements
+    // View-space depth at the far side of the skier's torso.
+    chaseDepth.value = -eye[14] - 0.85 * eye[6] + 0.29
+    view.setFromProjectionMatrix(
+      projection.multiplyMatrices(
+        camera.projectionMatrix,
+        camera.matrixWorldInverse,
+      ),
+    )
+    const radius = far + 8
     if (tx !== oldX || td !== oldD) {
       oldX = tx
       oldD = td
       near.length = 0
       pending.length = 0
-      const visible = new Set<string>()
+      wanted.clear()
       const cold = !tiles.has(tx + ',' + td)
       for (let j = -4; j <= 6; j++)
         for (let i = -6; i <= 6; i++) {
-          if (i * i + j * j > 43) continue
+          const distance = i * i + j * j
+          if (distance > 43) continue
           const a = tx + i,
             b = td + j,
             key = a + ',' + b
-          visible.add(key)
+          wanted.add(key)
           const close = Math.abs(i) <= 2 && Math.abs(j) <= 2
           if (!tiles.has(key)) {
-            if (cold || close) build(a, b, key)
-            else pending.push({ x: a, d: b, key })
+            // Build only the collision neighborhood and the visible first
+            // frame on this thread. Further rings have a long head start.
+            const dx = (a + 0.5) * TILE - x,
+              dd = (b + 0.5) * TILE - d
+            bounds.center.set(dx, -dd * SLOPE, -dd)
+            bounds.radius = 39
+            if (
+              close ||
+              (cold &&
+                dx * dx + dd * dd < (radius + 35) ** 2 &&
+                view.intersectsSphere(bounds))
+            ) {
+              install(key, buildSurface(mountain, a, b))
+            } else if (!busy.has(key)) {
+              pending.push({ tx: a, td: b, seed, priority: distance - j * 1.8 })
+            }
           }
           if (close) near.push(...tiles.get(key)!.props)
         }
       tiles.forEach((item, key) => {
-        if (!visible.has(key)) {
+        if (!wanted.has(key)) {
           item.mesh.geometry.dispose()
           scene.remove(item.mesh)
           tiles.delete(key)
         }
       })
+      pending.sort((a, b) => b.priority - a.priority)
+      dispatch()
     }
-    // Avoid building an entire row of new terrain on one display frame.
-    const job = pending.pop()
-    if (job) build(job.x, job.d, job.key)
-    const radius = (compact ? 129 : 166) - 41 * trail(x, d).powder
-    const detail = compact ? 39 : 65
+    if (!worker && pending.length) {
+      const { tx, td } = pending.pop()!
+      install(tx + ',' + td, buildSurface(mountain, tx, td))
+    }
     instances.forEach((batch) => (batch.count = 0))
     tiles.forEach((item) => {
       const X = item.x - x,
         D = item.d - d
-      item.mesh.visible = Math.hypot(X + 16, D + 16) < radius + 36
+      item.mesh.visible = (X + 16) ** 2 + (D + 16) ** 2 < (radius + 36) ** 2
       if (!item.mesh.visible) return
       item.mesh.position.set(X, -item.d * SLOPE - y, -D)
       for (const p of item.props) {
@@ -321,23 +349,34 @@ export function createTerrain(
           dd = p.d - d
         const distance = dx * dx + dd * dd
         if (distance > radius * radius || p.model === 'Tower') continue
-        if (distance > detail * detail && dx * camX - dd * camZ > 120) continue
         const tree = isTree(p.model)
         const rock = p.model === 'Granite' || p.model === 'Buttress'
         const h = p.scale * (p.stretch ?? 1)
+        // An InstancedMesh otherwise draws its entire forest, even behind
+        // the camera. Include the canopy and leave room for shadows cast
+        // onto the foreground by trunks just outside the frame.
+        bounds.center.set(dx, p.y - y + (tree ? 5 * h : 0), -dd)
+        bounds.radius = tree
+          ? 6.85 * Math.max(p.scale, h)
+          : rock
+            ? (p.model === 'Buttress' ? 3.25 : 2) * Math.max(p.scale, h)
+            : p.model === 'Start' || p.model === 'Finish'
+              ? 11
+              : 4
+        if (distance > 19 ** 2 && !view.intersectsSphere(bounds)) continue
         let alpha = 1
         const board = p.model === 'CliffWarning' || p.model.endsWith('Gate')
         if ((tree || rock || board) && distance < 140) {
           const along = (dx * camX - dd * camZ) / (camX * camX + camZ * camZ)
           const lateral = Math.hypot(dx - camX * along, dd + camZ * along)
-          const width = p.scale * (tree || board ? 1.63 : 1.04)
+          const width = p.scale * (tree || board ? 1.95 : 1.24)
           alpha =
             1 -
-            smooth(-0.08, 0.22, along) *
+            smooth(tree ? -0.26 : -0.08 - 0.16 * p.radius, 0.125, along) *
               (1 - smooth(width * 0.76, width * 1.19, lateral))
         }
         if (tree) {
-          const lod = smooth(detail - 12, detail + 6, Math.sqrt(distance))
+          const lod = smooth(detail - 8, detail + 5, Math.sqrt(distance))
           if (lod > 0)
             put(p.model + 'Far', dx, p.y - y, -dd, p.yaw, p.scale, h, -lod)
           alpha *= 1 - lod
@@ -381,13 +420,22 @@ export function createTerrain(
       }
     }
     instances.forEach((batch) => {
-      batch.visible = batch.count > 0
-      if (batch.visible) {
+      // The renderer builds shadow programs on the first visible pass.
+      // Submit empty batches just on that frame to warm them without
+      // drawing any lift towers or race flags at the summit.
+      batch.visible = batch.count > 0 || time === 0
+      if (batch.count > 0) {
+        batch.instanceMatrix.clearUpdateRanges()
+        batch.instanceMatrix.addUpdateRange(0, batch.count * 16)
         batch.instanceMatrix.needsUpdate = true
         const coverage = batch.geometry.getAttribute('coverage')
-        if (coverage) coverage.needsUpdate = true
+        if (coverage instanceof T.InstancedBufferAttribute) {
+          coverage.clearUpdateRanges()
+          coverage.addUpdateRange(0, batch.count)
+          coverage.needsUpdate = true
+        }
       }
     })
   }
-  return { update, near }
+  return { update, near, dispose }
 }

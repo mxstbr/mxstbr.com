@@ -59,7 +59,16 @@ export class Run {
   airborne = false
   airTime = 0
   hang = 0
-  crash = 0
+  fall?: {
+    side: number
+    strength: number
+    tumble: number
+    duration: number
+    age: number
+    time: number
+  }
+  private landingRotation = 0
+  private settling = 0
   impact = 0
   landingBend = 0
   spin = 0
@@ -71,10 +80,26 @@ export class Run {
   nextGate = -1
   area = WILD
   race?: { course: Course; elapsed: number; hits: number }
-  private interrupted = false
+  private lastObstacle?: Prop
   private jumpTimer = 0
   private queued = ''
   private floorSpeed = -0.32 * this.speed
+
+  get crash() {
+    return this.fall ? this.fall.duration - this.fall.time : 0
+  }
+
+  get skid() {
+    if (!this.fall) return 0
+    const t = this.fall.time / this.fall.duration
+    return smooth(0, 0.21, t) * (1 - smooth(0.54, 0.9, t))
+  }
+
+  get snowImpact() {
+    if (!this.fall || this.airborne) return 0
+    const t = this.fall.time / this.fall.duration
+    return smooth(0.125, 0.2, t) * (1 - smooth(0.2, 0.31, t))
+  }
 
   get stance() {
     return (
@@ -95,6 +120,25 @@ export class Run {
   step(dt: number, input: Controls, near: Prop[]) {
     const { height, region, atKicker } = this.mountain
     const { groomed, depth, tracked } = this.snow
+    // Contact with an obstacle and contact with the snow can be several
+    // seconds apart. Only the latter starts the slide and the recovery.
+    const fall = this.fall
+    let steering = 1
+    let deflect = 0
+    if (fall) {
+      fall.age += dt
+      if (!this.airborne) fall.time += dt
+      const progress = fall.time / fall.duration
+      steering = smooth(0.58, 0.92, progress)
+      const contact = 1 - smooth(0, 0.21, fall.age)
+      const scrape = this.airborne ? 0 : 1 - smooth(0.22, 0.7, progress)
+      this.speed = Math.max(
+        4,
+        this.speed * Math.exp(-dt * (5.8 * contact + 1.06 * scrape)),
+      )
+      deflect = fall.side * (1.93 * contact + 0.38 * scrape)
+      if (progress >= 1) this.fall = undefined
+    }
     // Even a key press entirely between two display frames gets a short,
     // predictable edge impulse. Analogue steering never snaps to full lock.
     if (input.tap) {
@@ -103,19 +147,23 @@ export class Run {
       input.tap = 0
     }
     this.pulseTime -= dt
-    const control = this.crash
-      ? 0
-      : clamp(input.steer || (this.pulseTime > 0 ? this.pulse : 0), -1, 1)
+    const control =
+      steering *
+      clamp(input.steer || (this.pulseTime > 0 ? this.pulse : 0), -1, 1)
     this.popupTime -= dt
-    this.crash = Math.max(0, this.crash - dt)
     this.impact = Math.max(0, this.impact - dt * 2.5)
     this.landingBend = damp(this.landingBend, this.impact, 18, dt)
     this.jumpTimer -= dt
     // Pressure rolls the skis onto their edges immediately. Momentum changes
     // along an arc. A quick tap trims the line, a long press traverses.
     const speed = clamp(this.speed / 35)
-    this.braking = damp(this.braking, input.brake ? 1 : 0, 10, dt)
-    this.tuck = damp(this.tuck, input.tuck && !input.brake ? 1 : 0, 6, dt)
+    this.braking = damp(this.braking, input.brake ? steering : 0, 10, dt)
+    this.tuck = damp(
+      this.tuck,
+      input.tuck && !input.brake ? steering : 0,
+      6,
+      dt,
+    )
     const reversing = control * this.yaw < 0
     const grip =
       2.25 -
@@ -132,7 +180,7 @@ export class Run {
     const rate = this.airborne ? 0.22 * control : targetRate
     this.yawRate = damp(
       this.yawRate,
-      rate,
+      rate + deflect,
       this.airborne ? 14 : reversing ? 18 : 15.5,
       dt,
     )
@@ -202,7 +250,11 @@ export class Run {
           this.turnLoad ** 2 +
         1.65 * side ** 2 +
         this.braking * 24
-      this.speed = clamp(this.speed + (gravity - drag - scrub) * dt, 4, 42)
+      this.speed = clamp(
+        this.speed + (gravity - drag - scrub) * dt * (0.5 + 0.5 * steering),
+        4,
+        42,
+      )
       // Legs absorb small changes in pitch. A ledge releases the skis
       // with the velocity from the approach, before the steep face.
       const breakover = this.lastGrade - grade
@@ -222,18 +274,15 @@ export class Run {
             this.d + forward * this.speed * dt,
           ) >
           this.speed * dt * 1.06
-      const launch =
-        this.jumpTimer <= 0 &&
-        this.crash === 0 &&
-        (ledge ||
-          (this.speed > 9 &&
-            kicker &&
-            this.floorSpeed + grade * this.speed > 3.1) ||
-          (this.area === PARK && this.floorSpeed + grade * this.speed > 5.2))
+      const lipSpeed = this.floorSpeed + grade * this.speed
+      const jump =
+        (this.speed > 9 && kicker && lipSpeed > 3.1) ||
+        (this.area === PARK && lipSpeed > 5.2)
+      const launch = this.jumpTimer <= 0 && (ledge || (!this.fall && jump))
       if ((input.jump && this.jumpTimer <= 0 && !this.crash) || launch) {
-        this.interrupted = false
         this.airborne = true
-        this.vy = this.floorSpeed + (input.jump ? 6.9 : kicker ? 3.4 : 0)
+        this.vy =
+          this.floorSpeed + (input.jump && !this.fall ? 6.9 : kicker ? 3.4 : 0)
         this.airTime = 0
         this.jumpTimer = 0.38
       } else {
@@ -243,7 +292,7 @@ export class Run {
     }
     this.queuedTime -= dt
     if (this.queuedTime <= 0) this.queued = ''
-    if (!this.interrupted && (input.spin || input.flip)) {
+    if (!this.fall && (input.spin || input.flip)) {
       this.queued = input.flip ? 'flip' : 'spin'
       this.queuedTime = this.airborne ? 0.5 : 0.235
     }
@@ -281,7 +330,7 @@ export class Run {
         const progress =
           (spinning ? this.spin : this.flip) + dt * (spinning ? 1.58 : 1.37)
         if (progress >= 1) {
-          this.tricks.push(spinning ? '360°' : 'Backflip')
+          if (!this.fall) this.tricks.push(spinning ? '360°' : 'Backflip')
           this.spin = this.flip = 0
         } else if (spinning) this.spin = progress
         else this.flip = progress
@@ -294,8 +343,11 @@ export class Run {
         this.floorSpeed = -this.speed * grade
         this.jumpTimer = 0.2
         const rotation = this.flip || this.spin
-        if (this.interrupted || (rotation > 0.12 && rotation < 0.77)) {
-          this.wipeout()
+        if (this.fall || (rotation > 0.12 && rotation < 0.77)) {
+          if (!this.fall) this.wipeout(this.spinDirection)
+          else if (this.fall.time === 0)
+            this.fall.tumble = Math.sin(rotation * Math.PI)
+          this.impact = 1
         } else if (this.airTime > 0.23) {
           if (rotation >= 0.77)
             this.tricks.push(this.flip ? 'Backflip' : '360°')
@@ -310,9 +362,24 @@ export class Run {
         }
         this.tricks.length = 0
         this.queued = ''
-        this.spin = this.flip = 0
+        // Keep the actual orientation on the frame of contact. Unwind a
+        // shallow attempt, or carry a committed rotation through the fall.
+        this.landingRotation = rotation
+        this.settling = 0
       }
     } else {
+      if (this.spin || this.flip) {
+        const amount = this.landingRotation
+        const committed = amount > 0.36
+        const arc = committed ? 1 - amount : amount
+        this.settling += dt / (this.fall ? 0.108 + 0.45 * arc : 0.145)
+        const settle = committed
+          ? mix(amount, 1, this.settling)
+          : amount * (1 - smooth(0, 1, this.settling))
+        if (this.settling >= 1) this.spin = this.flip = 0
+        else if (this.spin) this.spin = settle
+        else this.flip = settle
+      }
       this.hang = damp(this.hang, 0, 10, dt)
       this.y = floor
     }
@@ -338,16 +405,23 @@ export class Run {
     )
     if (this.race) this.race.elapsed += dt
     for (const p of near) {
-      const dx = Math.abs(this.x - p.x),
+      const dx = this.x - p.x,
         dd = this.d - p.d
-      if (Math.abs(dd) > 5) continue
+      if (Math.abs(dd) > Math.max(5, p.radius + 0.24)) continue
       if (
         p.radius &&
         !this.crash &&
+        p !== this.lastObstacle &&
         this.y < p.y + p.top &&
         dx * dx + dd * dd < (p.radius + 0.24) ** 2
       ) {
-        this.wipeout()
+        // A large buttress can still surround the skier as they stand.
+        // One contact produces one fall, even at minimum speed.
+        this.lastObstacle = p
+        const across = dx * forward - dd * side
+        this.wipeout(
+          Math.abs(across) > 0.035 ? across : this.lean || this.yaw || 1,
+        )
       }
       const race = p.course
       if (
@@ -404,13 +478,21 @@ export class Run {
     this.snow = this.mountain.snow(this.x, this.d)
   }
 
-  private wipeout() {
-    this.interrupted = this.airborne
+  private wipeout(direction: number) {
+    const strength = smooth(6, 38, this.speed)
+    const tumble = this.airborne
+      ? 0
+      : Math.sin((this.flip || this.spin) * Math.PI)
+    this.fall = {
+      side: Math.sign(direction),
+      strength,
+      tumble,
+      duration: 1.09 + 0.36 * strength + 0.17 * tumble,
+      age: 0,
+      time: 0,
+    }
     this.queued = ''
     this.tricks.length = 0
-    this.spin = this.flip = 0
-    this.crash = 0.88
-    this.speed = Math.max(4, this.speed * 0.36)
     this.impact = 1
     this.announce('Wipeout')
   }

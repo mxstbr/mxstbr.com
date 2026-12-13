@@ -1,5 +1,5 @@
 import * as T from 'three'
-import { clamp, smooth, type Mountain } from './mountain'
+import { clamp, mix, smooth, type Mountain } from './mountain'
 import type { Run } from './physics'
 
 // A low, soft contact shadow stays beneath the skier even across a long jump.
@@ -9,7 +9,7 @@ function shadow() {
     new T.ShaderMaterial({
       transparent: true,
       depthWrite: false,
-      uniforms: { fade: { value: 1 } },
+      uniforms: { fade: { value: 1 }, slide: { value: 0 } },
       vertexShader: `
       varying vec2 v;
       void main(){
@@ -19,8 +19,12 @@ function shadow() {
       fragmentShader: `
       varying vec2 v;
       uniform float fade;
+      uniform float slide;
       void main(){
-        gl_FragColor=vec4(.09,.19,.36,fade*.38*(1.-smoothstep(.04,.5,length(v-.5))));
+        vec2 ground=v-vec2(.5+.085*slide,.5-.035*abs(slide));
+        float soft=1.-smoothstep(.04,.5,length(ground));
+        float hip=1.-smoothstep(.035,.25,length(ground*vec2(1.,1.8)));
+        gl_FragColor=vec4(.09,.19,.36,fade*(.38*soft+.23*abs(slide)*hip));
       }`,
     }),
   )
@@ -30,7 +34,11 @@ function shadow() {
 const tracks = 64
 const powder = 520
 const flakes = 1120
-export function effects(scene: T.Scene, { height, random }: Mountain) {
+export function effects(
+  scene: T.Scene,
+  { height, random }: Mountain,
+  grain: T.Texture,
+) {
   const contact = shadow()
   // Twin ribbons trace the actual width and arcs of the skis. Split the
   // strip at each takeoff instead of leaving marks across a gap.
@@ -38,24 +46,31 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
   const vertices = new T.BufferAttribute(new Float32Array(tracks * 4 * 3), 3)
   const indices = new T.BufferAttribute(new Uint16Array(tracks * 12), 1)
   ribbon.setAttribute('position', vertices)
-  const groove = new T.BufferAttribute(new Float32Array(tracks * 4 * 2), 2)
+  const origin = new T.Vector2()
+  const groove = new T.BufferAttribute(new Float32Array(tracks * 4 * 4), 4)
   ribbon.setAttribute('groove', groove)
   ribbon.setIndex(indices)
   const lines = new T.Mesh(
     ribbon,
     new T.ShaderMaterial({
+      uniforms: { grain: { value: grain }, origin: { value: origin } },
       side: T.DoubleSide,
       transparent: true,
       depthWrite: false,
       vertexShader: `
-        attribute vec2 groove;
-        varying vec2 v;
+        attribute vec4 groove;
+        uniform vec2 origin;
+        varying vec4 v;
+        varying vec2 snow;
         void main(){
           v=groove;
+          snow=position.xz+origin;
           gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
         }`,
       fragmentShader: `
-        varying vec2 v;
+        varying vec4 v;
+        varying vec2 snow;
+        uniform sampler2D grain;
         void main(){
           float x=v.x;
           float depth=v.y;
@@ -63,13 +78,28 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
           float trough=1.-smoothstep(.03,.83,abs(x+.16));
           vec3 color=mix(vec3(.225,.395,.587),vec3(.994,.999,1.),bank);
           float val=(.13+.33*depth)*trough+bank*(.13+.34*depth);
+          if(v.z>0.){
+            float churn=texture2D(grain,snow*.03125).r;
+            float rim=abs(v.w)+.23*(churn-.5);
+            float clumps=(1.-smoothstep(.04,.19,abs(rim-.78)))*(.5+.5*churn);
+            vec3 snowColor=mix(vec3(.27,.43,.65),vec3(1.),clumps);
+            float scuff=(.09+.19*churn)*(1.-smoothstep(.47,.87,rim))+.38*clumps;
+            color=mix(color,snowColor,v.z);
+            val=mix(val,scuff,v.z);
+          }
           gl_FragColor=vec4(color,val);
         }`,
     }),
   )
   lines.frustumCulled = false
-  const history: { points: number[]; start: boolean; depth: number }[] = []
-  let mark = false
+  const history = Array.from({ length: tracks }, () => ({
+    points: new Float64Array(12),
+    start: true,
+    depth: 0,
+    slide: 0,
+  }))
+  let mark = false,
+    written = 0
   const particles = new T.BufferGeometry()
   const pos = new T.BufferAttribute(new Float32Array((powder + flakes) * 3), 3)
   const info = new T.BufferAttribute(new Float32Array((powder + flakes) * 2), 2)
@@ -117,6 +147,15 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
     life: 0,
     size: 0,
   }))
+  // Wind and starting positions are constant for the life of a world.
+  const snowfall = Array.from({ length: flakes }, (_, i) => ({
+    x: random(i, 17) * 36,
+    d: random(i, 13) * 30,
+    y: random(i, 37) * 17,
+    vx: 0.45 + random(i, 42) * 0.85,
+    vy: 0.56 + random(i, 7) * 0.94,
+    size: random(i, 22),
+  }))
   let cursor = 0,
     emission = 0
   let previous: Run | undefined
@@ -130,14 +169,19 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
     screen: number,
   ) {
     const { depth, groomed, powder: forest } = p.snow
-    const gap = p.y - height(p.x, p.d)
+    const { skid, snowImpact } = p
+    const slide = (p.fall?.side ?? 0) * skid
+    const gap = p.airborne ? p.y - height(p.x, p.d) : 0
     contact.position.y = 0.055 - gap
-    contact.rotation.set(p.pitch - Math.PI / 2, -p.yaw, 0, 'YXZ')
+    contact.scale.x = 1 + 0.47 * skid
+    contact.rotation.set(p.pitch, -p.yaw, p.roll, 'YXZ')
+    contact.rotateX(-Math.PI / 2)
+    contact.material.uniforms.slide.value = slide
     contact.material.uniforms.fade.value = 1 - clamp(gap / 5)
     const side = Math.sin(p.yaw),
       forward = Math.cos(p.yaw)
     if (previous !== p) {
-      history.length = 0
+      written = 0
       mark = false
       emission = 0
       cloud.forEach((dot) => (dot.life = 0))
@@ -146,34 +190,53 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
       previous = p
     }
     if (p.airborne || gap > 0.2) mark = false
-    else if (!mark || Math.hypot(lastX - p.x, lastD - p.d) > 0.22) {
-      const points: number[] = []
+    else if (!mark || (lastX - p.x) ** 2 + (lastD - p.d) ** 2 > 0.22 ** 2) {
+      // During a slide the two grooves widen into a broad scuff under
+      // the skis and hip, then separate again as the edges take hold.
+      const row = history[written++ % tracks]
+      row.start = !mark
+      row.depth = depth
+      row.slide = skid
+      const width = mix(
+        0.077 +
+          0.084 * depth +
+          0.02 * p.turnLoad +
+          0.055 * p.braking -
+          0.028 * groomed,
+        0.45,
+        skid,
+      )
+      let n = 0
       for (const sideOfSki of [-1, 1]) {
         for (const edge of [-1, 1]) {
           const offset =
-            sideOfSki * p.stance +
-            (0.077 +
-              0.084 * depth +
-              0.02 * p.turnLoad +
-              0.055 * p.braking -
-              0.028 * groomed) *
-              edge
+            sideOfSki * mix(p.stance, 0.45, skid) + 0.17 * slide + width * edge
           const x = p.x + offset * forward,
             d = p.d - offset * side
-          points.push(x, height(x, d) + 0.017, d)
+          row.points[n++] = x
+          row.points[n++] = height(x, d) + 0.017
+          row.points[n++] = d
         }
       }
-      history.push({ points, start: !mark, depth })
-      if (history.length > tracks) history.shift()
       mark = true
       lastX = p.x
       lastD = p.d
     }
     let index = 0
-    history.forEach(({ points, start, depth }, i) => {
+    origin.set(p.x % 4096, -p.d % 4096)
+    const count = Math.min(written, tracks)
+    for (let i = 0; i < count; i++) {
+      const { points, start, depth, slide } =
+        history[(written - count + i) % tracks]
       for (let k = 0; k < 4; k++) {
         const v = i * 4 + k
-        groove.setXY(v, k % 2 === 0 ? -1 : 1, depth)
+        groove.setXYZW(
+          v,
+          k % 2 === 0 ? -1 : 1,
+          depth,
+          slide,
+          k === 0 ? -1 : k === 3 ? 1 : 0,
+        )
         vertices.setXYZ(
           v,
           points[3 * k] - p.x,
@@ -186,27 +249,39 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
           index += 6
         }
       }
-    })
+    }
     ribbon.setDrawRange(0, index)
     groove.needsUpdate = vertices.needsUpdate = indices.needsUpdate = true
     const speed = smooth(4, 34, p.speed)
     const force = clamp(
-      0.1 + p.turnLoad * 0.82 + p.impact + p.braking * 0.78 + speed * 0.22,
+      0.1 +
+        p.turnLoad * 0.82 +
+        p.impact +
+        0.62 * skid +
+        snowImpact +
+        p.braking * 0.78 +
+        speed * 0.22,
     )
     if (!p.airborne && intro < 0.98) {
       // A hard edge throws a low fan of ice. Loose snow rolls outward in
       // billows, starting up at the shovels when the skis are submerged.
       emission +=
-        dt * (22 + force * (282 + depth * 525 - 123 * groomed) + 174 * depth)
+        dt *
+        (22 +
+          force * (282 + depth * 525 - 123 * groomed) +
+          174 * depth +
+          750 * snowImpact)
       while (emission >= 1) {
         emission--
         const dot = cloud[cursor++ % powder]
         const s = cursor % 2 ? 1 : -1
         const lateral =
           s * (0.65 + Math.random() * force * 2.8) -
-          p.turn * (3 + Math.random() * 4)
-        const offset = (p.stance + 0.05) * s
-        const along = -0.62 + Math.random() * (0.28 + depth * 0.91)
+          p.turn * (3 + Math.random() * 4) +
+          s * (skid + 3.1 * snowImpact)
+        const offset = (p.stance + 0.05 + 0.31 * skid) * s + slide * 0.17
+        const along =
+          -0.62 + 0.35 * skid + Math.random() * (0.28 + depth * 0.91)
         dot.x = p.x + forward * offset + side * along
         dot.d = p.d - side * offset + forward * along
         dot.y = p.y + 0.077 + Math.sin(p.pitch) * along
@@ -215,7 +290,8 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
         dot.vd = -lateral * side + forward * pace
         dot.vy =
           Math.random() *
-          (0.79 + force * (4.6 + depth * 4.7 - groomed * 1.41) + 2.1 * depth)
+          (0.79 + force * (4.6 + depth * 4.7 - groomed * 1.41) + 2.1 * depth) *
+          (1 - 0.59 * skid + 0.22 * snowImpact)
         dot.size =
           Math.random() > 0.22 + 0.32 * depth - 0.13 * groomed
             ? Math.random() * (0.063 + 0.041 * depth) + 0.018
@@ -223,8 +299,12 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
         dot.life = 1
       }
     }
-    cloud.forEach((dot, i) => {
-      dot.life = clamp(dot.life - 2.15 * dt)
+    let active = 0
+    for (const dot of cloud) {
+      if (dot.life <= 0) continue
+      dot.life -= 2.15 * dt
+      if (dot.life <= 0) continue
+      const i = active++
       dot.x += dot.vx * dt
       dot.d += dot.vd * dt
       dot.y += dot.vy * dt
@@ -233,30 +313,31 @@ export function effects(scene: T.Scene, { height, random }: Mountain) {
       info.setXY(
         i,
         dot.size * (1.6 - dot.life * 0.6),
-        dot.life * (dot.size > 0.15 ? 0.235 + 0.074 * p.turnLoad : 0.84),
+        dot.life *
+          (dot.size > 0.15
+            ? 0.224 + 0.067 * p.turnLoad - 0.069 * skid - 0.046 * depth
+            : 0.84),
       )
-    })
+    }
     const wrap = (n: number, len: number) => n - Math.floor(n / len) * len
-    for (let i = 0; i < flakes; i++) {
-      const x =
-        wrap(
-          random(i, 17) * 36 + time * (0.45 + random(i, 42) * 0.85) - p.x,
-          36,
-        ) - 18
-      const d = wrap(random(i, 13) * 30 - p.d, 30) - 6
-      const y =
-        wrap(
-          random(i, 37) * 17 - (0.56 + random(i, 7) * 0.94) * time - p.y,
-          17,
-        ) - 7
-      pos.setXYZ(i + powder, x, y, -d)
+    const falling = forest > 0 ? flakes : 385
+    for (let i = 0; i < falling; i++) {
+      const dot = snowfall[i]
+      pos.setXYZ(
+        active,
+        wrap(dot.x + time * dot.vx - p.x, 36) - 18,
+        wrap(dot.y - time * dot.vy - p.y, 17) - 7,
+        6 - wrap(dot.d - p.d, 30),
+      )
       info.setXY(
-        i + powder,
-        0.018 + (0.051 + 0.025 * forest) * random(i, 22),
+        active++,
+        0.018 + (0.051 + 0.025 * forest) * dot.size,
         i < 385 ? 0.27 + 0.57 * intro + 0.47 * forest : 0.89 * forest,
       )
     }
-    particles.setDrawRange(0, powder + (forest > 0 ? flakes : 385))
+    particles.setDrawRange(0, active)
+    pos.addUpdateRange(0, active * 3)
+    info.addUpdateRange(0, active * 2)
     pos.needsUpdate = info.needsUpdate = true
     spray.material.uniforms.scale.value = screen
     spray.material.uniforms.rush.value = speed * 2

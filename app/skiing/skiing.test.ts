@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { Vector3 } from 'three'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { athlete } from './skier'
 import {
   mountain,
   CLASSIC,
   regions,
   LENGTH,
   TILE,
+  SLOPE,
   BASIN,
   WILD,
   WOODS,
@@ -18,22 +22,28 @@ import {
   type Prop,
 } from './mountain'
 import { controls, Run } from './physics'
+import { FrameBudget } from './frame-budget'
+import { buildSurface } from './surface'
 
 const world = mountain(CLASSIC)
 const { height, scatter, region } = world
 const dt = 1 / 120
 
-test('the exported Blender asset contains the live rig, markers and both tree detail levels', () => {
+function modelData() {
   const file = readFileSync('public/skiing/alpine.glb')
   assert.equal(file.toString('ascii', 0, 4), 'glTF')
   assert.equal(file.readUInt32LE(8), file.length)
-  const data = JSON.parse(
-    file.toString('utf8', 20, 20 + file.readUInt32LE(12)),
-  ) as {
+  return JSON.parse(file.toString('utf8', 20, 20 + file.readUInt32LE(12))) as {
+    asset: object
+    scenes: object[]
     nodes: { name: string; skin?: number; mesh?: number }[]
     skins: { joints: number[] }[]
     meshes: { primitives: { attributes: Record<string, number> }[] }[]
   }
+}
+
+test('the exported Blender asset contains the live rig, markers and both tree detail levels', () => {
+  const data = modelData()
   const nodes = new Map(data.nodes.map((n) => [n.name, n]))
   for (const name of [
     'Freerider',
@@ -442,5 +452,176 @@ test('a key tap between frames still loads the ski and then releases it', () => 
     assert.ok(p.lean * s > 0.1 && p.x * s > 0)
     for (let i = 0; i < 105; i++) p.step(dt, input, [])
     assert.ok(Math.abs(p.lean) < 0.01 && Math.abs(p.yaw) < 0.005)
+  }
+})
+
+test('glancing impacts slide away from contact and hand back the edges before standing', () => {
+  for (const step of [dt, 1 / 144, 1 / 240]) {
+    for (const side of [-1, 1]) {
+      const p = new Run(world),
+        input = controls()
+      p.speed = 29
+      const obstacle: Prop = {
+        model: 'Fir',
+        x: -side * 0.24,
+        d: 0.36,
+        y: p.y,
+        scale: 1,
+        yaw: 0,
+        radius: 0.32,
+        top: 9,
+      }
+      p.step(step, input, [obstacle])
+      const fall = p.fall
+      assert.ok(fall && fall.side === side)
+      assert.ok(p.speed > 28 && p.skid === 0)
+      let lowest = p.speed,
+        contact = 0
+      for (let i = 0; i < Math.floor((0.9 * fall.duration) / step); i++) {
+        const speed = p.speed,
+          d = p.d
+        input.steer = side
+        input.jump = input.spin = true
+        p.step(step, input, [obstacle])
+        assert.equal(p.fall, fall)
+        assert.ok(p.d > d && p.speed > speed * 0.93 && !p.airborne)
+        assert.equal(p.spin, 0)
+        lowest = Math.min(lowest, p.speed)
+        contact = Math.max(contact, p.snowImpact)
+      }
+      assert.ok(lowest < 15 && p.speed > lowest && contact > 0.98)
+      assert.ok(p.x * side > 0.7 && p.turn * side > 0.4)
+      for (let i = 0; i < 0.5 / step; i++) p.step(step, input, [])
+      assert.equal(p.fall, undefined)
+      assert.equal(p.skid, 0)
+      assert.ok(p.speed > lowest)
+    }
+  }
+})
+
+test('a missed rotation keeps its angle on impact and cannot score or queue another trick', () => {
+  for (const trick of ['flip', 'spin'] as const) {
+    const p = new Run(world),
+      input = { ...controls(), tuck: true }
+    for (let i = 0; i < 154; i++) p.step(dt, input, [])
+    input.jump = true
+    for (let i = 0; i < 44; i++) p.step(dt, input, [])
+    input[trick] = true
+    for (let i = 0; i < 120 && p.airborne; i++) p.step(dt, input, [])
+    assert.ok(p.fall && p[trick] > 0.35 && p[trick] < 0.75)
+    assert.equal(p.points, 0)
+    const initial = p[trick]
+    p.step(dt, input, [])
+    assert.ok(p[trick] > initial && p[trick] - initial < 0.02)
+    for (let i = 0; i < 200; i++) {
+      input[trick] = !!p.crash
+      p.step(dt, input, [])
+    }
+    assert.equal(p.crash, 0)
+    assert.equal(p[trick], 0)
+    assert.equal(p.points, 0)
+    input.jump = true
+    p.step(dt, input, [])
+    assert.ok(p.airborne && !p.flip && !p.spin)
+  }
+})
+
+test('streamed surfaces match the collision field across seams and cliff faces', () => {
+  for (const row of [0, 25, 42, 65, 1_000_042]) {
+    const left = buildSurface(world, -1, row)
+    const right = buildSurface(world, 0, row)
+    const rows = right.pos.length / 3 / (TILE + 1)
+    assert.deepEqual(right.props, scatter(0, row))
+    for (let j = 0; j < rows; j++) {
+      const k = j * (TILE + 1) * 3,
+        b = k + 3 * TILE
+      assert.equal(left.pos[b + 1], right.pos[k + 1])
+      assert.deepEqual(
+        left.norm.subarray(b, b + 3),
+        right.norm.subarray(k, k + 3),
+      )
+      const d = row * TILE - right.pos[k + 2]
+      assert.ok(
+        Math.abs(right.pos[k + 1] - row * TILE * SLOPE - height(0, d)) < 0.001,
+      )
+    }
+  }
+})
+
+test('render quality ignores isolated stalls and fixed refresh caps, recovers slowly after load', () => {
+  const budget = new FrameBudget()
+  const frames = (n: number, dt: number) => {
+    for (let i = 0; i < n; i++) budget.sample(dt)
+  }
+  frames(300, 1 / 30)
+  budget.sample(0.25)
+  frames(400, 1 / 60)
+  assert.equal(budget.level, 0)
+  frames(400, 1 / 35)
+  assert.equal(budget.level, 3)
+  assert.equal(budget.pixelRatio(500 * 400, 1, false), 1)
+  assert.ok(budget.pixelRatio(390 * 844, 3, true) > 1.3)
+  assert.ok(budget.pixelRatio(1920 * 1080, 2, false) < 1)
+  frames(140, 1 / 60)
+  assert.equal(budget.level, 3)
+  frames(2400, 1 / 60)
+  assert.equal(budget.level, 0)
+})
+
+test('a slow slide past a large rock cannot trigger a second wipeout on recovery', () => {
+  const p = new Run(world),
+    input = { ...controls(), brake: true }
+  const rock: Prop = {
+    model: 'Buttress',
+    x: 0,
+    d: 5.6,
+    radius: 5.6,
+    y: p.y,
+    top: 7,
+    scale: 6,
+    yaw: 0,
+  }
+  let crashes = 0
+  for (let i = 0; i < 480; i++) {
+    const previous = p.fall
+    p.step(dt, input, [rock])
+    if (previous !== p.fall && p.fall) crashes++
+  }
+  assert.ok(p.d > rock.d + rock.radius)
+  assert.equal(crashes, 1)
+})
+
+test('the Blender rig carries a failed backflip into a low slide without a one-frame snap', async () => {
+  // Keep the actual bind transforms without loading textures in Node.
+  const { asset, scenes, nodes } = modelData()
+  const transforms = nodes.map(({ mesh, skin, ...rest }) => rest)
+  const skeleton = JSON.stringify({ asset, scenes, nodes: transforms })
+  const { scene } = await new GLTFLoader().parseAsync(skeleton, '')
+  const skier = athlete(scene)
+  const head = skier.root.getObjectByName('Head')!
+  const hips = skier.root.getObjectByName('Hips')!
+  const last = new Vector3(),
+    point = new Vector3()
+  for (const delay of [32, 44, 59, 63]) {
+    const p = new Run(world),
+      input = controls()
+    let low = Infinity,
+      missed = false
+    for (let i = 0; i < 460; i++) {
+      input.jump = i === 154
+      input.flip = i === 154 + delay
+      p.step(dt, input, [])
+      if (i % 2) continue
+      skier.pose(p, i * dt, 0)
+      head.getWorldPosition(point)
+      if (p.fall) {
+        missed = true
+        assert.ok(point.distanceTo(last) < 0.25)
+        low = Math.min(low, hips.getWorldPosition(new Vector3()).y)
+      }
+      last.copy(point)
+    }
+    assert.ok(missed && low < 0.25 && !p.fall)
+    assert.ok(point.y > 1)
   }
 })

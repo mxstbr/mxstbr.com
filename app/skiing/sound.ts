@@ -1,8 +1,7 @@
 import type { Run } from './physics'
 
 // Layer low, turbulent wind with the higher hiss of the skis' edges.
-export function sound() {
-  const context = new AudioContext()
+export function sound(context: AudioContext) {
   const data = context.createBuffer(
     1,
     context.sampleRate * 3,
@@ -32,7 +31,7 @@ export function sound() {
   let score = 0
   function update(p: Run) {
     const speed = p.speed / 41
-    const edge = p.turnLoad + p.braking * 0.62
+    const edge = p.turnLoad + p.braking * 0.62 + p.skid * 0.84
     wind(
       speed * 0.55,
       150 + speed * 440 + 45 * Math.sin(context.currentTime * 4),
@@ -44,13 +43,16 @@ export function sound() {
       sliding *
         (0.043 + 0.13 * edge) *
         (0.94 + 0.3 * groomed - 0.68 * depth + chatter),
-      1440 + edge * 970 + 580 * groomed,
+      1440 + edge * 970 + 580 * groomed - p.skid * 1420,
     )
     powder(
-      sliding * (0.16 + 0.38 * edge) * depth,
+      sliding * ((0.16 + 0.38 * edge) * depth + p.skid * 0.39),
       465 + 120 * speed + 180 * edge,
     )
-    thump(p.impact ** 3 * (0.82 - 0.28 * depth), 185)
+    thump(
+      (p.impact ** 3 + 0.71 * p.snowImpact) * (0.82 - 0.28 * depth),
+      185 - p.skid * 49,
+    )
     if (score < p.points) {
       const chime = context.createOscillator()
       const env = context.createGain()

@@ -4,6 +4,7 @@ import type { Run } from './physics'
 
 const down = new T.Vector3(0, -1, 0)
 const angle = new T.Euler()
+const orientation = new T.Quaternion()
 
 // Targets are expressed in the skier's local snow plane. Keep the authored
 // rest axes (including Blender's rotated ankle and elbow bones) in the bind.
@@ -44,6 +45,13 @@ class Joint {
       this.bone.position.copy(this.point)
     }
     return this
+  }
+  blend(weight: number, x: number, y: number, z: number) {
+    this.rotation.slerp(
+      orientation.setFromEuler(angle.set(x, y, z, 'YXZ')),
+      weight,
+    )
+    this.pose()
   }
   orient(x: number, y: number, z: number) {
     this.rotation.setFromEuler(angle.set(x, y, z, 'YXZ'))
@@ -124,10 +132,26 @@ export function athlete(models: T.Group) {
     along = new T.Vector3(),
     up = new T.Vector3()
   const inverse = new T.Quaternion()
+  const normal = new T.Vector3()
   function pose(p: Run, time: number, intro: number) {
     const { hang, braking, landingBend } = p
     const speed = smooth(3, 36, p.speed)
-    const fall = Math.sin((p.crash * Math.PI) / 0.88)
+    // The feet wash out first. The pelvis hits the snow, followed by the
+    // outside shoulder. Plant a hand and tuck the feet back under the body.
+    const { fall, skid } = p
+    const t = fall ? fall.time / fall.duration : 0
+    const side = fall?.side ?? 1
+    const force = fall?.strength ?? 0
+    // A missed rotation lands on the seat first, with both tips up. Roll
+    // onto the downhill hip before planting the hand to stand again.
+    const seat =
+      (fall?.tumble ?? 0) * smooth(0.008, 0.17, t) * (1 - smooth(0.29, 0.57, t))
+    const collapse = smooth(0.022, 0.205, t) * (1 - smooth(0.61, 0.965, t))
+    const sprawl = smooth(0.08, 0.29, t) * (1 - smooth(0.46, 0.78, t))
+    const reachOut = smooth(0.008, 0.14, t) * (1 - smooth(0.65, 0.92, t))
+    const bounce = smooth(0.21, 0.274, t) * (1 - smooth(0.274, 0.39, t))
+    const sweep = smooth(0.19, 0.61, t)
+    const push = smooth(0.43, 0.65, t) * (1 - smooth(0.68, 0.92, t))
     const depth = p.snow.depth * (1 - intro) * (1 - hang)
     const sink = depth ** 1.45 * (0.116 - 0.037 * speed)
     const tuck = p.tuck * (1 - hang)
@@ -143,8 +167,7 @@ export function athlete(models: T.Group) {
     const invert = Math.sin(p.flip * Math.PI)
     const lift = hang * (0.84 + 0.16 * trick)
     const breath = Math.sin(time * 2.6) * intro
-    const compress =
-      landingBend * 0.132 + p.compression * 0.069 * (1 - hang) + fall * 0.11
+    const compress = landingBend * 0.132 + p.compression * 0.069 * (1 - hang)
     const pitch = mix(p.pitch, -0.253, intro)
     const roll = mix(p.roll, -0.181, intro)
     const relief = 2 * p.mountain.noise(707 + p.x / 11, p.d / 13) - 1
@@ -161,12 +184,7 @@ export function athlete(models: T.Group) {
     rig.position.y = -center
     const flip = smooth(0, 1, p.flip) * Math.PI * 2
     const spin = smooth(0, 1, p.spin) * Math.PI * 2 * p.spinDirection
-    pivot.rotation.set(
-      flip,
-      spin,
-      0.09 * lift + 0.24 * whip + 0.73 * fall,
-      'YXZ',
-    )
+    pivot.rotation.set(flip, spin, 0.09 * lift + 0.24 * whip, 'YXZ')
     root.position.y = 0.003
     // The torso stays quieter than the legs. In the transition the hips
     // move through the skis and extend slightly before loading the next arc.
@@ -197,11 +215,35 @@ export function athlete(models: T.Group) {
       mix(clamp(height, 0.475, 0.949), 0.949 + 0.006 * breath, intro) - sink,
       mix(fore, 0.082, intro),
     )
+    if (fall) {
+      hips.point.x = mix(
+        hips.point.x,
+        side * (0.33 + 0.095 * sprawl - 0.16 * push - 0.27 * seat),
+        collapse,
+      )
+      hips.point.y = mix(
+        hips.point.y,
+        0.17 - sink * 0.46 + (0.045 + force * 0.075) * bounce + 0.13 * push,
+        collapse,
+      )
+      hips.point.z = mix(
+        hips.point.z,
+        0.12 + 0.12 * push + 0.19 * seat,
+        collapse,
+      )
+    }
     hips.orient(
       -0.18 - 0.14 * tuck - 0.18 * lift,
       counter * 0.56 + 0.14 * lead,
       -0.306 * lean - 0.065 * intro - 0.095 * balance,
     )
+    if (fall)
+      hips.blend(
+        collapse,
+        -0.32,
+        -side * 0.35,
+        -side * (0.93 - 0.54 * push - 0.56 * seat),
+      )
     spine.anchor()
     spine.orient(
       -0.395 -
@@ -221,6 +263,13 @@ export function athlete(models: T.Group) {
         0.05 * lift -
         0.052 * balance,
     )
+    if (fall)
+      spine.blend(
+        collapse,
+        -0.73 - 0.28 * push + 0.82 * seat,
+        side * 0.21,
+        -side * (0.73 + 0.55 * sprawl - 0.39 * push - 0.98 * seat),
+      )
     head.anchor()
     head.orient(
       -0.074 -
@@ -237,16 +286,33 @@ export function athlete(models: T.Group) {
         0.2 * whip,
       -0.102 * lean - 0.91 * roll,
     )
+    if (fall)
+      head.blend(
+        collapse,
+        -0.24 - 0.19 * push,
+        side * 0.19,
+        -side * (0.44 + 0.45 * sprawl - 0.21 * push - 0.61 * seat),
+      )
     for (const { s, arm, grip, ski, reach, extend } of sides) {
       const inside = s * lean
-      const cant = -0.94 * edge - 0.045 * s * braking
+      const low = s === side
+      const cant = mix(
+        -0.94 * edge - 0.045 * s * braking,
+        -side * (low ? 1.12 : 0.78) * (1 - 0.75 * seat),
+        skid,
+      )
       const tail = hang * (0.065 + s * 0.034) + 0.062 * trick + 0.038 * s * whip
-      const skiAngle =
+      const skiAngle = mix(
         0.17 * s * braking +
-        0.01 * s -
-        0.04 * s * hang +
-        0.12 * lift -
-        0.27 * whip
+          0.01 * s -
+          0.04 * s * hang +
+          0.12 * lift -
+          0.27 * whip,
+        -side *
+          ((low ? 0.79 : 0.62) + sprawl * 0.17 + 0.24 * sweep) *
+          (1 - 0.65 * seat),
+        skid,
+      )
       base.set(
         s * p.stance,
         (0.055 * Math.abs(Math.sin(cant)) - 0.014) * (1 - hang) + tail - sink,
@@ -256,10 +322,22 @@ export function athlete(models: T.Group) {
           0.083 * s * balance -
           0.085 * s * whip,
       )
+      const kick = low
+        ? 0
+        : sprawl * (0.15 + force * 0.19 - sweep * 0.13) + 0.09 * bounce
+      if (fall) {
+        base.x = mix(base.x, side * (low ? -0.09 + 0.29 * seat : -0.37), skid)
+        base.y += kick
+        base.z = mix(
+          base.z,
+          low ? -0.34 - 0.11 * seat : -0.03 - 0.29 * seat,
+          skid,
+        )
+      }
       // Find each boot's contact and the ski's own longitudinal pitch.
       // Never pull a ski down the far side of a lip just before takeoff.
       let flexPitch = 0
-      if (!p.airborne && !fall) {
+      if (!p.airborne) {
         contact.copy(base).applyQuaternion(root.quaternion)
         const x = p.x + contact.x,
           d = p.d - contact.z
@@ -280,7 +358,11 @@ export function athlete(models: T.Group) {
       }
       ski.rotation.setFromEuler(
         angle.set(
-          flexPitch - (0.091 + s * 0.042) * lift + 0.11 * s * whip,
+          flexPitch -
+            (0.091 + s * 0.042) * lift +
+            0.11 * s * whip +
+            kick * 0.81 +
+            seat * (low ? 0.11 : 0.24),
           skiAngle,
           cant,
           'YXZ',
@@ -291,7 +373,12 @@ export function athlete(models: T.Group) {
         .multiplyScalar(0.142)
         .applyQuaternion(ski.rotation)
         .add(base)
-      extend(ankle, 0.3 * edge + 0.125 * s + 0.15 * balance, 0, -1)
+      extend(
+        ankle,
+        0.3 * edge + 0.125 * s + 0.15 * balance + skid * 0.52 * side,
+        (low ? 0.3 : 0.88) * skid,
+        -1,
+      )
       ski.pose()
       // Project the grips forward from the shoulders. Elbows fold back
       // and away from the ribs as the knees rise into a tuck.
@@ -342,7 +429,35 @@ export function athlete(models: T.Group) {
       target
         .applyAxisAngle(axis, counter * 0.74 - 0.25 * intro + 0.64 * lead)
         .add(arm.anchor())
-      reach(target, s * 0.49, -0.92, 0.86)
+      if (fall) {
+        target.x = mix(
+          target.x,
+          arm.point.x + s * (low ? 0.4 - 0.18 * push : 0.4 - 0.19 * sprawl),
+          reachOut,
+        )
+        target.y = mix(
+          target.y,
+          low
+            ? Math.max(0.065, arm.point.y - 0.49)
+            : arm.point.y + 0.27 * sprawl - 0.32 * push,
+          reachOut,
+        )
+        target.z = mix(
+          target.z,
+          arm.point.z -
+            (low
+              ? 0.36 - 0.13 * sweep - 0.56 * seat
+              : 0.29 - 0.38 * sprawl + sweep * 0.09),
+          reachOut,
+        )
+      }
+      if (low && skid && !p.airborne) {
+        contact.copy(target).applyQuaternion(root.quaternion)
+        const surface = p.mountain.height(p.x + contact.x, p.d - contact.z)
+        const under = surface - p.y - contact.y + 0.048 - 0.04 * depth
+        target.addScaledVector(up, clamp(under, 0, 0.14) * skid)
+      }
+      reach(target, s * 0.49, mix(-0.92, low ? -0.12 : 0.33, reachOut), 0.86)
       // The inside basket skims the snow, the other trails higher.
       const spread =
         s *
@@ -378,7 +493,46 @@ export function athlete(models: T.Group) {
           'XYZ',
         ),
       )
+      if (fall) {
+        const basket = low ? 0.085 : 0.38 + 0.35 * sprawl
+        const drag = Math.acos(
+          clamp((grip.point.y - basket) / 1.15, -0.25, 0.99),
+        )
+        grip.rotation.slerp(
+          orientation.setFromEuler(
+            angle.set(-drag, s * (0.24 + 0.24 * sprawl), s * 0.3, 'YXZ'),
+          ),
+          reachOut,
+        )
+      }
       grip.pose()
+    }
+    if (p.flip) {
+      // Blend a rolling arc with the projected contact of the helmet,
+      // shoulders and skis. Keep the hip low as the tips dig into the snow.
+      const clearance = p.airborne ? p.y - p.mountain.height(p.x, p.d) : 0
+      const weight = (1 - smooth(0, 0.72, clearance)) * smooth(0, 0.45, invert)
+      normal.copy(axis).applyQuaternion(inverse.copy(pivot.quaternion).invert())
+      contact.set(0, 0.15, 0).applyQuaternion(head.rotation).add(head.point)
+      let bottom = Math.min(
+        contact.dot(normal) - 0.15,
+        hips.point.dot(normal) - 0.15,
+      )
+      for (const { ski, arm } of sides) {
+        contact.set(0, -0.095, 0).applyQuaternion(ski.rotation).add(ski.point)
+        along.set(0, 0, 0.43).applyQuaternion(ski.rotation)
+        bottom = Math.min(
+          bottom,
+          arm.point.dot(normal) - 0.09,
+          contact.dot(normal) - Math.abs(along.dot(normal)),
+        )
+      }
+      const offset = bottom + center * (1 - normal.y)
+      const arc =
+        0.1 * Math.abs(Math.sin(flip)) -
+        0.2 * smooth(-0.25, 0.7, -Math.cos(flip))
+      pivot.position.y +=
+        mix(arc, clamp(-offset - sink, -0.25, 0.22), 0.32) * weight
     }
   }
   return { root, pose }

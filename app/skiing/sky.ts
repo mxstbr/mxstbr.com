@@ -64,11 +64,15 @@ function range(
         D += 0.18 * scale * (noise(D / scale, X / scale) - 0.5)
       }
       points.push(x, h - 250 - layer * 7, -d)
-      if (i < nx && j < nz) {
-        const a = i + j * (nx + 1),
-          b = a + nx + 1
-        indices.push(a, a + 1, b, b, a + 1, b + 1)
-      }
+    }
+  }
+  // Keep each meridian contiguous so a single draw range covers the
+  // visible arc of the panorama as the skier turns.
+  for (let i = 0; i < nx; i++) {
+    for (let j = 0; j < nz; j++) {
+      const a = i + j * (nx + 1),
+        b = a + nx + 1
+      indices.push(a, a + 1, b, b, a + 1, b + 1)
     }
   }
   geo.setAttribute('position', new T.Float32BufferAttribute(points, 3))
@@ -120,7 +124,13 @@ function range(
         gl_FragColor=vec4(col,1.);
       }`,
   })
-  return new T.Mesh(geo, material)
+  const mesh = new T.Mesh(geo, material)
+  function frame(center: number, half: number) {
+    const from = Math.max(0, Math.floor(((center - half) / 5.35 + 0.5) * nx))
+    const to = Math.min(nx, Math.ceil(((center + half) / 5.35 + 0.5) * nx))
+    geo.setDrawRange(from * nz * 6, (to - from) * nz * 6)
+  }
+  return { mesh, frame }
 }
 
 export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
@@ -167,14 +177,27 @@ export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
       }`,
   })
   const sky = new T.Mesh(new T.SphereGeometry(1600, 48, 32), material)
-  sky.renderOrder = -5
+  // Draw the opaque foreground first. Depth testing then skips expensive
+  // cloud and granite shading on pixels covered by snow or trees.
+  vista.renderOrder = 2
   const ridges = new T.Group()
-  ridges.add(
-    range(1, grain, mountain, squall, sun),
-    range(0, grain, mountain, squall, sun),
-  )
+  ridges.renderOrder = 1
+  const front = range(0, grain, mountain, squall, sun)
+  const back = range(1, grain, mountain, squall, sun)
+  ridges.add(front.mesh, back.mesh)
   vista.add(sky, ridges)
-  return { vista, ridges, squall, time: material.uniforms.time }
+  function follow(camera: T.PerspectiveCamera, yaw: number) {
+    vista.position.copy(camera.position)
+    ridges.rotation.y = yaw
+    const pitch = Math.abs(camera.rotation.x)
+    const halfHeight = Math.tan((camera.fov * Math.PI) / 360)
+    const depth = Math.cos(pitch) - halfHeight * Math.sin(pitch)
+    const half = Math.atan2(halfHeight * camera.aspect, depth) + 0.11
+    const center = yaw - camera.rotation.y
+    front.frame(center, half)
+    back.frame(center, half)
+  }
+  return { vista, follow, squall, time: material.uniforms.time }
 }
 
 // One material covers all the snow. The lateral coordinate follows the
