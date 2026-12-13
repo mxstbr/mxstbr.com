@@ -21,7 +21,7 @@ function tile(data: Surface, material: T.Material) {
   geometry.setAttribute('position', new T.BufferAttribute(pos, 3))
   geometry.setAttribute('normal', new T.BufferAttribute(norm, 3))
   geometry.setAttribute('color', new T.BufferAttribute(color, 3))
-  geometry.setAttribute('snowpack', new T.BufferAttribute(snowpack, 3))
+  geometry.setAttribute('snowpack', new T.BufferAttribute(snowpack, 4))
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
   geometry.setIndex(new T.BufferAttribute(indices, 1))
   const mesh = new T.Mesh(geometry, material)

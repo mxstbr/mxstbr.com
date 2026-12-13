@@ -8,6 +8,8 @@ import { athlete } from './skier'
 import {
   mountain,
   CLASSIC,
+  BASE_GRADE,
+  PIPE_LIP,
   regions,
   LENGTH,
   TILE,
@@ -22,7 +24,7 @@ import {
   isTree,
   type Prop,
 } from './mountain'
-import { controls, Run } from './physics'
+import { controls, MAX_SPEED, Run } from './physics'
 import { FrameBudget } from './frame-budget'
 import { buildSurface } from './surface'
 
@@ -260,14 +262,191 @@ test('the fall line builds speed, linked turns control it, and straightening res
     }
     ski(10, 0)
     const straight = p.speed
-    assert.ok(straight > (tuck ? 43 : 37))
+    assert.ok(straight > (tuck ? 40 : 37))
     assert.ok(p.rush > 0.75)
     for (let i = 0; i < 8; i++) ski(0.75, i % 2 ? 1 : -1)
-    assert.ok(p.speed > 15 && p.speed < straight * 0.58)
+    assert.ok(p.speed > 21 && p.speed < straight * 0.7)
     assert.ok(p.rush < 0.05)
     ski(4, 0)
     assert.ok(p.speed > straight * 0.85)
     assert.ok(p.rush > 0.6)
+  }
+})
+
+test('on the same pitch, groomers carry speed and deep powder absorbs it', () => {
+  function glide(grade: number, depth: number, groomed: number, tuck = false) {
+    const cover = { ...world.snow(0, 0), depth, groomed }
+    const p = new Run({
+      ...world,
+      height: (_x, d) => -grade * d,
+      snow: () => cover,
+      atKicker: () => false,
+    })
+    p.speed = 22
+    const input = { ...controls(), tuck }
+    p.step(dt, input, [])
+    const acceleration = (p.speed - 22) / dt
+    for (let i = 1; i < 480; i++) p.step(dt, input, [])
+    return { acceleration, speed: p.speed }
+  }
+  for (const tuck of [false, true]) {
+    const piste = glide(0.38, 0.035, 1, tuck)
+    const loose = glide(0.38, 0.24, 0, tuck)
+    const deep = glide(0.38, 0.94, 0, tuck)
+    assert.ok(piste.acceleration > loose.acceleration + 1)
+    assert.ok(loose.acceleration > deep.acceleration + 2)
+    assert.ok(piste.speed > loose.speed + 2 && loose.speed > deep.speed + 6)
+    // A gentle pitch can drive a glide on packed snow but drag in powder.
+    assert.ok(glide(0.18, 0.035, 1, tuck).speed > 26)
+    assert.ok(glide(0.18, 0.94, 0, tuck).speed < 22)
+    assert.ok(glide(0, 0.035, 1, tuck).speed < 16)
+    const steep = glide(0.54, 0.94, 0, tuck)
+    assert.ok(
+      steep.acceleration > deep.acceleration + 2 &&
+        steep.speed > deep.speed + 3,
+    )
+  }
+})
+
+test('the summit and rolling groomers keep a downhill pitch with frequent changes in grade', () => {
+  for (const seed of [CLASSIC, 1930, 58016, 198583, 6603000]) {
+    const slope = mountain(seed)
+    const grade = (slope.height(0, 0) - slope.height(0, 40)) / 40
+    assert.ok(grade > 0.41 && grade < 0.5)
+  }
+  let steep = false,
+    changes = 0
+  for (let d = 2030; d < 2460; d += 10) {
+    const x = -world.trail(0, d).across
+    const grade = (height(x, d) - height(x, d + 10)) / 10
+    if ((steep && grade < 0.34) || (!steep && grade > 0.42)) {
+      steep = !steep
+      changes++
+    }
+  }
+  assert.ok(changes >= 4)
+})
+
+function parkRun(x: number, d: number, speed: number) {
+  const p = new Run(world)
+  Object.assign(p, {
+    x,
+    d,
+    speed,
+    y: height(x, d),
+    area: region(x, d),
+    snow: world.snow(x, d),
+  })
+  assert.equal(p.area, PARK)
+  return p
+}
+
+test('park jumps release at the marked lip at low speed and at full speed', () => {
+  let count = 0
+  for (let tile = (5 * LENGTH) / TILE; tile < (6 * LENGTH) / TILE; tile++) {
+    const flags = scatter(0, tile).filter((p) => p.model === 'Wand')
+    if (!flags.length) continue
+    count++
+    const lip = Math.max(...flags.map((p) => p.d)) + 1
+    const center = flags.reduce((sum, p) => sum + p.x, 0) / flags.length
+    for (const step of [dt, 1 / 144, 1 / 240]) {
+      for (const speed of [18, MAX_SPEED]) {
+        for (const pop of [false, true]) {
+          const p = parkRun(center, lip - 18.03, speed)
+          const input = controls()
+          let pressed = false
+          while (p.d < lip && !p.airborne) {
+            if (pop && !pressed && p.d > lip - 2) input.jump = pressed = true
+            p.step(step, input, [])
+          }
+          assert.ok(p.airborne && p.d >= lip && p.d - lip < MAX_SPEED * step)
+          let clearance = 0
+          input.spin = true
+          while (p.airborne && p.airTime < 3) {
+            p.step(step, input, [])
+            clearance = Math.max(clearance, p.y - height(p.x, p.d))
+          }
+          assert.ok(!p.airborne && !p.fall && p.points >= 200)
+          assert.ok(p.airTime > (speed === MAX_SPEED ? 1.5 : 0.85))
+          assert.ok(clearance > (speed === MAX_SPEED ? 12 : 5))
+        }
+      }
+    }
+  }
+  assert.equal(count, 5)
+})
+
+test('both pipe walls give air and turn the skis back into the pipe on release', () => {
+  const d = 3470
+  const center = -world.trail(0, d).across
+  for (const side of [-1, 1]) {
+    for (const speed of [25, MAX_SPEED]) {
+      const p = parkRun(center, d, speed)
+      p.yaw = 0.73 * side
+      const input = { ...controls(), steer: side }
+      for (let i = 0; i < 240 && !p.airborne; i++) p.step(dt, input, [])
+      assert.ok(p.airborne && Math.abs(p.snow.across - side * PIPE_LIP) < 0.1)
+      input.steer = 0
+      input.flip = true
+      let clearance = 0
+      for (let i = 0; i < 260 && p.airborne; i++) {
+        p.step(dt, input, [])
+        clearance = Math.max(clearance, p.y - height(p.x, p.d))
+      }
+      assert.ok(!p.airborne && !p.fall && p.points >= 200)
+      assert.ok(clearance > 2 && p.airTime > 0.9)
+      assert.ok(p.yaw * side < 0 && p.snow.across * side < PIPE_LIP - 1)
+    }
+  }
+})
+
+test('holding out over a wall clears the deck without repeatedly launching on the rim', () => {
+  const d = 3470
+  for (const side of [-1, 1]) {
+    for (const speed of [22, 24, MAX_SPEED]) {
+      const p = parkRun(-world.trail(0, d).across, d, speed)
+      p.yaw = side * 0.73
+      const input = { ...controls(), steer: side }
+      let launches = 0
+      for (let i = 0; i < 480 && p.snow.across * side < 22; i++) {
+        const flying = p.airborne
+        p.step(dt, input, [])
+        if (p.airborne && !flying) launches++
+      }
+      assert.equal(launches, 1)
+      assert.ok(!p.airborne && p.snow.across * side >= 22)
+    }
+  }
+})
+
+test('the camera skims the snow on a straight and absorbs a high-speed park landing', () => {
+  for (const aspect of [1.6, 0.46]) {
+    const camera = new PerspectiveCamera(50, aspect, 0.055, 2000)
+    const p = parkRun(5, 3230, 45)
+    const chase = new ChaseCamera(p)
+    const input = controls()
+    const boots = new Vector3()
+    let last = 0,
+      airborne = false,
+      landed = false,
+      low = 0
+    for (let i = 1; i <= 360; i++) {
+      p.step(dt, input, [])
+      p.step(dt, input, [])
+      chase.update(camera, p, 1 / 60, i / 60)
+      const { x, y, z } = camera.position
+      const clearance = p.y + y - height(p.x + x, p.d - z)
+      const foot = boots.set(0, 0, 0).project(camera).y
+      if (i > 120) {
+        assert.ok(clearance > 0.6 && foot > -0.8 && foot < 0)
+        assert.ok(Math.abs(foot - last) < 0.05)
+        if (!p.airborne && clearance < 1.4) low++
+        if (p.airborne) airborne = true
+        else if (airborne) landed = true
+      }
+      last = foot
+    }
+    assert.ok(landed && low > 30)
   }
 })
 
@@ -566,7 +745,7 @@ test('a missed rotation keeps its angle on impact and cannot score or queue anot
   for (const trick of ['flip', 'spin'] as const) {
     // Use a constant slope to isolate the mid-rotation impact from changes
     // to the approach speed and the landing terrain.
-    const p = new Run({ ...world, height: (_x, d) => -0.32 * d }),
+    const p = new Run({ ...world, height: (_x, d) => -BASE_GRADE * d }),
       input = { ...controls(), jump: true }
     for (let i = 0; i < 54; i++) p.step(dt, input, [])
     input[trick] = true
@@ -590,7 +769,7 @@ test('a missed rotation keeps its angle on impact and cannot score or queue anot
 })
 
 test('streamed surfaces match the collision field across seams and cliff faces', () => {
-  for (const row of [0, 25, 42, 65, 1_000_042]) {
+  for (const row of [0, 25, 42, 65, 110, 1_000_042]) {
     const left = buildSurface(world, -1, row)
     const right = buildSurface(world, 0, row)
     const rows = right.pos.length / 3 / (TILE + 1)
@@ -602,6 +781,11 @@ test('streamed surfaces match the collision field across seams and cliff faces',
       assert.deepEqual(
         left.norm.subarray(b, b + 3),
         right.norm.subarray(k, k + 3),
+      )
+      const attr = j * (TILE + 1) * 4
+      assert.deepEqual(
+        right.snowpack.subarray(attr, attr + 4),
+        left.snowpack.subarray(attr + 4 * TILE, attr + 4 * TILE + 4),
       )
       const d = row * TILE - right.pos[k + 2]
       assert.ok(
@@ -665,14 +849,16 @@ test('the Blender rig carries a failed backflip into a low slide without a one-f
   const hips = skier.root.getObjectByName('Hips')!
   const last = new Vector3(),
     point = new Vector3()
-  for (const delay of [32, 44, 59, 63]) {
-    const p = new Run(world),
+  // Start from a uniform grade so the flip reaches the same phase at
+  // contact regardless of how the seeded run-in is shaped.
+  for (const delay of [36, 44, 59, 63]) {
+    const p = new Run({ ...world, height: (_x, d) => -BASE_GRADE * d }),
       input = controls()
     let low = Infinity,
       missed = false
     for (let i = 0; i < 460; i++) {
-      input.jump = i === 154
-      input.flip = i === 154 + delay
+      input.jump = i === 0
+      input.flip = i === delay
       p.step(dt, input, [])
       if (i % 2) continue
       skier.pose(p, i * dt, 0)

@@ -1,4 +1,4 @@
-import { type Mountain, smooth, SLOPE, TILE } from './mountain'
+import { type Mountain, PIPE_LIP, smooth, SLOPE, TILE } from './mountain'
 
 const side = TILE + 1
 export type TileJob = { tx: number; td: number; seed: number }
@@ -17,7 +17,7 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
   const count = rows * side
   const pos = new Float32Array(count * 3),
     norm = new Float32Array(count * 3)
-  const snowpack = new Float32Array(count * 3),
+  const snowpack = new Float32Array(count * 4),
     uv = new Float32Array(count * 2),
     color = new Float32Array(count * 3)
   const indices = new Uint16Array((rows - 1) * TILE * 6)
@@ -33,9 +33,13 @@ export function buildSurface(mountain: Mountain, tx: number, td: number) {
       const pack = snow(X, D, surface)
       const k = (i + j * side) * 3
       color[k + 1] = pack.groomed
-      snowpack[k] = pack.depth
-      snowpack[k + 1] = pack.tracked
-      snowpack[k + 2] = pack.across
+      const s = (i + j * side) * 4
+      snowpack[s] = pack.depth
+      snowpack[s + 1] = pack.tracked
+      snowpack[s + 2] = pack.across
+      // The lateral coordinate wraps at the boundary between two lanes.
+      // Fade out the rim attribute well before crossing that seam.
+      snowpack[s + 3] = Math.abs(pack.across) < PIPE_LIP + 4 ? pack.pipe : 0
     }
   offset = 0
   let min = Infinity,

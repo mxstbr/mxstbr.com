@@ -154,7 +154,7 @@ export function athlete(models: T.Group) {
     const push = smooth(0.43, 0.65, t) * (1 - smooth(0.68, 0.92, t))
     const depth = p.snow.depth * (1 - intro) * (1 - hang)
     const sink = depth ** 1.45 * (0.116 - 0.037 * speed)
-    const tuck = mix(0.46 * p.rush, 1, p.tuck) * (1 - hang)
+    const tuck = p.crouch * (1 - hang)
     const edge = p.turn * (1 - hang) * (0.7 + 0.3 * speed)
     const lean = p.lean * (1 - hang) * (0.7 + 0.3 * speed)
     const load = Math.abs(lean)

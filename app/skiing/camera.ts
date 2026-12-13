@@ -7,6 +7,7 @@ export class ChaseCamera {
   private pan = 0
   private offset = 0
   private pace = 0
+  private straight = 0
   private steep = 0
   private low = 0
   private pitch = 0.34
@@ -22,7 +23,7 @@ export class ChaseCamera {
   update(camera: PerspectiveCamera, run: Run, dt: number, elapsed: number) {
     const intro = 1 - smooth(0, 1.22, elapsed)
     const { height, trail } = run.mountain
-    const { powder, cliffs } = trail(run.x, run.d)
+    const { powder, cliffs, park } = trail(run.x, run.d)
     const narrow = 1 - smooth(0.48, 1.46, camera.aspect)
     const portrait = camera.aspect < 0.85
 
@@ -58,15 +59,20 @@ export class ChaseCamera {
 
     // Stay close to the snow in a straight run. Filter speed independently
     // of steering so alternating turns don't pump the lens.
-    const pace = smooth(8, 44, run.speed)
+    const pace = smooth(7, 42, run.speed)
     this.pace += clamp(
       damp(this.pace, pace, 1.6, dt) - this.pace,
-      -dt * 0.5,
-      dt * 0.5,
+      -dt * 0.32,
+      dt * 0.32,
     )
+    this.straight = damp(this.straight, run.rush, 2.7, dt)
     this.low = damp(this.low, run.skid, 9, dt)
     const behind = mix(
-      5.1 - 0.35 * this.pace - 0.42 * run.rush - 0.25 * this.low + 0.8 * narrow,
+      5.1 -
+        0.72 * this.pace -
+        0.95 * this.straight -
+        0.25 * this.low +
+        0.95 * narrow,
       portrait ? 5.35 : 4.48,
       intro,
     )
@@ -83,22 +89,30 @@ export class ChaseCamera {
     let drop = 0
     for (let distance = 10; distance <= 40; distance += 10) {
       const ahead = height(run.x + dx * distance, run.d + dd * distance)
-      drop += smooth(0.44, 1.15, (run.y - ahead) / distance) * 0.25
+      drop += smooth(0.52, 1.22, (run.y - ahead) / distance) * 0.25
     }
     this.steep = damp(this.steep, drop, 4.6, dt)
     const rise =
-      4 +
-      0.16 * narrow -
-      0.35 * this.pace -
-      0.65 * run.rush -
+      4.02 +
+      0.36 * narrow -
+      0.7 * this.pace -
+      1.1 * this.straight -
       0.58 * this.low +
       this.steep * (1.1 + 2.55 * cliffs)
 
     // Follow vertical travel in world space. Let the legs absorb the snow
     // texture, and leave enough clearance to float over a lip on landing.
-    const target = Math.max(base + 1.1, rise)
-    if (dt > 0)
-      this.velocity = damp(this.velocity, (run.y - this.lastY) / dt, 8, dt)
+    const target = Math.max(base + 0.83, rise)
+    if (dt > 0) {
+      // A fast touchdown can remove the whole vertical component in a
+      // single step. Let the knees take the hit without diving below the skier.
+      const vertical = (run.y - this.lastY) / dt
+      this.velocity = clamp(
+        damp(this.velocity, vertical, 8, dt),
+        vertical - 5,
+        vertical + 7,
+      )
+    }
     this.lastY = run.y
     this.elevation = damp(
       this.elevation + this.velocity * dt,
@@ -106,13 +120,25 @@ export class ChaseCamera {
       8,
       dt,
     )
+    // A lip can sit between the chase position and a skier cutting off
+    // the side of a ramp. Keep the line to the boots above the surface.
+    let clearance = base + 0.64
+    if (park || cliffs) {
+      for (let i = 1; i < 5; i++) {
+        const t = i / 5
+        const ridge = height(run.x + camX * t, run.d - camZ * t) - run.y
+        clearance = Math.max(clearance, (ridge + 0.08 - 0.26 * (1 - t)) / t)
+      }
+    }
     const level = mix(
-      Math.max(base + 0.72, this.elevation - run.y, 2.55),
-      portrait ? 2.31 : 2.15,
+      Math.max(clearance, this.elevation - run.y, 1.95),
+      portrait ? 3.04 : 2.7,
       intro,
     )
     const look =
-      Math.atan((rise - 0.83 + 0.49 * this.low) / behind) -
+      Math.atan(
+        (rise - 0.83 + 0.31 * this.straight + 0.49 * this.low) / behind,
+      ) -
       0.168 +
       this.steep * 0.06
     this.pitch += clamp(
@@ -122,13 +148,13 @@ export class ChaseCamera {
     )
     const fov =
       62 +
-      this.pace * 9 +
-      15 * narrow +
+      this.pace * 14 +
+      (15 - this.pace * 4) * narrow +
       clamp(0.51 - camera.aspect, 0, 0.12) * 66
     camera.fov = mix(fov, portrait ? 61 : 48, intro)
     camera.position.set(camX, level, camZ)
     camera.rotation.set(
-      -mix(this.pitch, portrait ? 0.14 : 0.155, intro),
+      -mix(this.pitch, portrait ? 0.239 : 0.257, intro),
       -this.heading,
       0,
       'YXZ',

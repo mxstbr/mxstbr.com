@@ -2,6 +2,7 @@
 // Every decision is spatial so revisiting a tile never advances a shared PRNG.
 export const CLASSIC = 7043
 export const TILE = 32
+export const PIPE_LIP = 15
 export const regions = [
   'Arlberg Pass',
   'Shirakaba Woods',
@@ -29,7 +30,8 @@ const faceHeight = [11, 15, 9, 13]
 const priorDrop = [0, 11, 26, 35]
 const extraDescent = LENGTH * apronGrade + 48
 // Tile-local rendering stays close to the origin even many runs below the summit.
-export const SLOPE = 0.32 + extraDescent / cycle
+export const BASE_GRADE = 0.38
+export const SLOPE = BASE_GRADE + extraDescent / cycle
 
 export const trees = ['Pine', 'Fir', 'StonePine', 'Spruce', 'Birch'] as const
 export function isTree(model: string) {
@@ -196,6 +198,7 @@ export function mountain(seed: number) {
       width,
       groomed,
       park,
+      pipe: lane % 4 === 0 ? park * park : 0,
       powder,
       cliffs,
       wild,
@@ -226,7 +229,7 @@ export function mountain(seed: number) {
       1,
     )
     const depth = mix(loose, 0.018 + 0.135 * dust * dust, groomed)
-    return { depth, groomed, tracked, across, powder }
+    return { depth, groomed, tracked, across, powder, pipe: surface.pipe }
   }
 
   // Share the vertex spacing across a whole row, including bypass gullies.
@@ -307,10 +310,10 @@ export function mountain(seed: number) {
   }
 
   function profile(x: number, d: number) {
-    if (d < 0) return -0.32 * d
+    if (d < 0) return -BASE_GRADE * d
     const block = Math.floor(d / cycle)
     const approach = d - block * cycle - headwall(block) * LENGTH
-    const initial = -0.32 * d - block * extraDescent
+    const initial = -BASE_GRADE * d - block * extraDescent
     if (approach <= 0) return initial
     if (approach >= LENGTH) return initial - extraDescent
     const band = Math.floor(approach / 160)
@@ -323,14 +326,60 @@ export function mountain(seed: number) {
     return initial - approach * apronGrade - priorDrop[band] - depth * drop
   }
 
+  function rampMask(width: number, offset: number) {
+    return 1 - smooth(width * 0.62, width + 3, Math.abs(offset))
+  }
+
+  // Check the entire contact step. A time-filtered ground velocity can
+  // point into the last metre of a rising ramp at high speed.
+  function parkTakeoff(
+    x: number,
+    d: number,
+    dx: number,
+    dd: number,
+    cover: ReturnType<typeof snow>,
+  ) {
+    const f = feature(Math.round(x / 96), Math.floor(d / 112))
+    if (f.active && !f.natural && d <= f.d && d + dd > f.d) {
+      const fraction = (f.d - d) / dd
+      const lipX = x + fraction * dx
+      if (rampMask(f.width, lipX - f.x) > 0.12) {
+        return { x: lipX, d: f.d, fraction, wall: 0, across: 0 }
+      }
+    }
+
+    const gap = Math.abs(cover.across)
+    if (
+      cover.pipe < 0.55 ||
+      gap > PIPE_LIP ||
+      gap + Math.abs(dx) + dd < PIPE_LIP
+    )
+      return
+    const wall = Math.sign(cover.across)
+    const across = trail(x + dx, d + dd).across * wall - gap
+    if (gap + across <= PIPE_LIP) return
+    const fraction = (PIPE_LIP - gap) / across
+    return {
+      x: x + dx * fraction,
+      d: d + dd * fraction,
+      fraction,
+      wall,
+      across,
+    }
+  }
+
   function atKicker(x: number, d: number) {
     const f = feature(Math.round(x / 96), Math.floor(d / 112))
     return f.active && Math.abs(f.d - d) < 2 && Math.abs(x - f.x) < f.width
   }
 
-  const summit = 2.7 + (noise(0, 0) - 0.5) * (5 + 1.4 + 0.65 + 0.15 + 9 + 2.9)
+  // Blend the summit into the first roll. Anchor it to the real terrain
+  // below so the initial pitch can't flatten out on an unlucky seed.
+  const runIn = 40
+  const openingGrade = 0.45
+  const summit: number = height(0, runIn) + openingGrade * runIn
   function height(x: number, d: number, surface = trail(x, d)) {
-    const { lane, gap, groomed, park, powder, cliffs, wild } = surface
+    const { lane, gap, groomed, pipe, powder, cliffs, wild } = surface
     const rolling =
       5 * (noise(x / 58, d / 59) - 0.5) + 1.4 * (noise(x / 19, d / 24) - 0.5)
     const rough =
@@ -338,7 +387,10 @@ export function mountain(seed: number) {
     const bank = smooth(10, 35, gap) * (1 - groomed)
     let y =
       profile(x, d) +
-      2.7 * Math.cos(d * 0.025) +
+      // Broad pitches break into shorter rolls, with a slightly different
+      // rhythm on each mountain. Their bounded heights keep distant tiles aligned.
+      2.48 * Math.cos(d * 0.033) +
+      0.54 * Math.sin(d * 0.056 + phase) +
       rolling * (1 - 0.89 * groomed) +
       rough * (1 - 0.988 * groomed) +
       bank *
@@ -354,9 +406,17 @@ export function mountain(seed: number) {
       powder *
       (0.18 + 0.55 * bank) *
       smooth(0.34, 0.89, noise(x / 5 + 62, d / 6))
-    // Both walls roll up into a lip, then feather back into the surrounding slope.
-    const pipe = lane % 4 === 0 ? park * park * (1 - smooth(17, 29, gap)) : 0
-    y += pipe * 5.6 * Math.pow(smooth(3, 15, gap), 2)
+    // A curved transition rises all the way to the lip. Only the outer
+    // deck flattens and feathers into the mountain.
+    if (pipe > 0) {
+      const wall = clamp((gap - 4) / (PIPE_LIP - 4))
+      y +=
+        pipe *
+        5.6 *
+        wall ** 2 *
+        (0.25 + 0.75 * wall) *
+        (1 - smooth(17, 29, gap))
+    }
     const f = feature(lane, Math.floor(d / 112))
     const t = d - f.d
     if (f.active && f.natural) {
@@ -370,13 +430,16 @@ export function mountain(seed: number) {
       t >= -13 &&
       t <= 6
     ) {
-      const mask = 1 - smooth(f.width * 0.62, f.width + 3, Math.abs(x - f.x))
+      const mask = rampMask(f.width, x - f.x)
       const rise = Math.pow(clamp(1 + t / 13), 2)
       y += mask * f.height * rise * (1 - smooth(0, 6, t))
     }
-    // The rider waits on a small planar platform at the summit.
-    if (d < 10 && d > -10 && Math.abs(x) < 10)
-      return mix(summit - 0.32 * d, y, smooth(1.7, 10, Math.hypot(x, d)))
+    if (Math.abs(d) < runIn && Math.abs(x) < runIn)
+      return mix(
+        summit - openingGrade * d,
+        y,
+        smooth(4, runIn, Math.hypot(x, d)),
+      )
     return y
   }
 
@@ -454,11 +517,51 @@ export function mountain(seed: number) {
         const x = a * 8 + 4 + (pick(1) - 0.5) * 3
         const d = b * 8 + 4 + (pick(2) - 0.5) * 3
         const t = trail(x, d)
-        if (
-          (d < 43 && Math.abs(x) < 24 && d > -18) ||
-          t.gap < t.width + 2 + 2 * pick(3)
-        )
+        if (d < 43 && Math.abs(x) < 24 && d > -18) continue
+        if (t.gap < t.width + 2 + 2 * pick(3)) {
+          // Low islands of krummholz and exposed rock give open bowls a
+          // foreground. Leave the fall line and the wind lips unobstructed.
+          if (
+            d > 43 &&
+            t.wild > 0.8 &&
+            Math.abs(x - 96 * t.lane) > 5.8 &&
+            pick(91) < 0.27
+          ) {
+            const f = feature(t.lane, Math.floor(d / 112))
+            if (
+              f.active &&
+              Math.abs(d - f.d) < 22 &&
+              Math.abs(x - f.x) < f.width + 1
+            )
+              continue
+            if (pick(92) < 0.33) {
+              add(
+                'Granite',
+                x,
+                d,
+                0.46 + 0.45 * pick(93),
+                pick(94) * 6,
+                0.75,
+                0.92,
+              )
+            } else {
+              const pine = pick(95) > 0.44
+              add(
+                pine ? 'StonePine' : 'Fir',
+                x,
+                d,
+                0.19 + 0.28 * pick(93),
+                pick(94) * 6,
+                0.28,
+                9,
+              )
+              const sapling = props[props.length - 1]
+              sapling.stretch = 0.6 + 0.33 * pick(96)
+              sapling.top *= sapling.stretch * (pine ? 0.86 : 1)
+            }
+          }
           continue
+        }
         const grove = noise(x / 22, d / 35)
         const glade = Math.floor(x / 96)
         const line =
@@ -644,6 +747,7 @@ export function mountain(seed: number) {
     profile,
     cliffBand,
     atKicker,
+    parkTakeoff,
     course,
     station,
     lift,

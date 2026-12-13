@@ -154,7 +154,7 @@ export async function loadGame(
     )
     renderer.render(scene, camera)
     if (mode === 'playing') {
-      if (audio?.context.state === 'running') audio.update(run)
+      if (audio?.context.state === 'running') audio.update(run, world.near)
       hud(run)
     }
   }

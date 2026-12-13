@@ -34,7 +34,7 @@ function shadow() {
 const tracks = 64
 const powder = 520
 const flakes = 1120
-const crystals = 190
+const crystals = 384
 export function effects(
   scene: T.Scene,
   { height, random }: Mountain,
@@ -110,21 +110,33 @@ export function effects(
   const spray = new T.Points(
     particles,
     new T.ShaderMaterial({
-      uniforms: { scale: { value: 900 }, rush: { value: 0 } },
+      uniforms: {
+        scale: { value: 900 },
+        rush: { value: 0 },
+        motion: { value: new T.Vector3() },
+      },
       transparent: true,
       depthWrite: false,
       vertexShader: `
       attribute vec2 info;
-      uniform float scale;\n      uniform float rush;\n      varying vec2 stretch;
+      uniform float scale;
+      uniform float rush;
+      uniform vec3 motion;
+      varying vec2 stretch;
       varying float alpha;
       void main(){
         vec4 eye=modelViewMatrix*vec4(position,1.);
         gl_Position=projectionMatrix*eye;
-        vec2 dir=eye.xy/(.01+length(eye.xy));
-        float blur=rush*smoothstep(0.24,.93,length(eye.xy)/-eye.z)*(1.-smoothstep(1.,7.,-eye.z));
-        stretch=dir*blur;
-        gl_PointSize=clamp(scale*info.x/-eye.z,1.,150.)*(1.+blur);
-        alpha=info.y*smoothstep(.65,2.5,-eye.z);
+        // Streak away from the actual direction of travel. Leave big
+        // clumps of powder soft, even when passing very close to the lens.
+        vec3 flow=mat3(modelViewMatrix)*motion;
+        vec2 ray=eye.xy-eye.z*flow.xy/min(-.35,flow.z);
+        float z=max(.1,-eye.z);
+        float blur=rush*smoothstep(.2,.95,length(ray)/z)
+          *(1.-smoothstep(1.,7.,z))*(1.-smoothstep(.065,.17,info.x));
+        stretch=ray*(blur/(.01+length(ray)));
+        gl_PointSize=clamp(scale*info.x/z*(1.+blur),1.,150.);
+        alpha=info.y*smoothstep(.55,2.2,-eye.z);
       }`,
       fragmentShader: `
       varying vec2 stretch;
@@ -132,7 +144,7 @@ export function effects(
       void main(){
         vec2 delta=gl_PointCoord-.5;
         float proj=dot(delta,vec2(stretch.y,stretch.x));
-        float r=length(vec3(delta,proj*5.));
+        float r=length(vec3(delta,proj*3.1));
         gl_FragColor=vec4(.975,.992,1.,alpha*(1.-smoothstep(.02,.49,r)));
       }`,
     }),
@@ -347,13 +359,13 @@ export function effects(
         const x = wrap(dot.x + time * dot.vx - p.x, 14) - 7
         const y = wrap(dot.y - time * dot.vy - p.y, 8) - 1.5
         const z = 5 - wrap(dot.d - p.d, 10)
-        const side = smooth(0.65, 2.2, Math.abs(x))
+        const side = smooth(0.55, 2, Math.abs(x))
         const fade = smooth(-5, -1, z) * smooth(0, 1, 4 - Math.abs(y - 2.5))
         pos.setXYZ(active, x, y, z)
         info.setXY(
           active++,
-          0.014 + 0.025 * dot.size,
-          0.64 * side * fade * p.rush ** 2,
+          0.018 + 0.024 * dot.size,
+          0.86 * side * fade * p.rush ** 2,
         )
       }
     }
@@ -362,7 +374,8 @@ export function effects(
     info.addUpdateRange(0, active * 2)
     pos.needsUpdate = info.needsUpdate = true
     spray.material.uniforms.scale.value = screen
-    spray.material.uniforms.rush.value = 0.44 * speed + 2.48 * p.rush
+    spray.material.uniforms.motion.value.set(side, Math.tan(p.pitch), -forward)
+    spray.material.uniforms.rush.value = 0.38 * speed + 3.55 * p.rush
   }
   return update
 }

@@ -1,5 +1,5 @@
 import * as T from 'three'
-import type { Mountain } from './mountain'
+import { PIPE_LIP, type Mountain } from './mountain'
 
 export function noiseMap({ random }: Mountain) {
   const tex = new T.DataTexture(
@@ -208,7 +208,7 @@ export function snowMaterial(grain: T.Texture) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.grain = { value: grain }
     shader.vertexShader =
-      'attribute vec3 snowpack; varying vec3 cover; varying vec3 snowUV;\n' +
+      'attribute vec4 snowpack; varying vec4 cover; varying vec3 snowUV;\n' +
       shader.vertexShader.replace(
         '#include <uv_vertex>',
         '#include <uv_vertex>\nsnowUV=vec3(uv, color.g); cover=snowpack;',
@@ -216,7 +216,7 @@ export function snowMaterial(grain: T.Texture) {
     shader.fragmentShader =
       `
       uniform sampler2D grain;
-      varying vec3 cover;
+      varying vec4 cover;
       varying vec3 snowUV;
       float sampleSnow(vec2 p){ return texture2D(grain,p/4096.).r; }
       // A dark trough with light displaced onto the bank. Filter before
@@ -266,11 +266,24 @@ export function snowMaterial(grain: T.Texture) {
         float cuts=runs*(.18+.15*depth)*(.52+.78*wind);
         float graininess=(.082*(fine-.5)+.114*(coarse-.5))*(1.-.55*hard);
         float spindrift=(.092*(wind-.5)+.09*(ripple-.5)+.104*(pillows-.5))*(1.-hard);
+        // Sunlit wind ridges and their shaded lee faces travel past the
+        // ski tips even on a completely untracked field of white.
+        vec2 lipUV=p*vec2(12.,23.)+vec2(7.,11.)*pillows+vec2(0.,wind*4.);
+        float driftLight=sampleSnow(lipUV);
+        float driftShade=sampleSnow(lipUV+vec2(2.,6.));
+        float relief=(smoothstep(.32,.8,driftLight)-smoothstep(.32,.8,driftShade))
+          *(.11+.26*depth+.12*worn)*(1.-.74*hard);
+        float chop=(smoothstep(.58,.87,ripple)-.15)*(.1+.13*worn)*(.2+.8*wind);
         float sparkle=smoothstep(.855,.992,crystals)*(.47+depth*.33);
         vec3 tint=mix(vec3(.90,.941,.998),vec3(.998,.99,.985),depth);
-        diffuseColor.rgb=tint*(.998+graininess+spindrift+sparkle+cord+cuts);
+        diffuseColor.rgb=tint*(.998+1.26*graininess+spindrift+sparkle+cord+cuts);
+        diffuseColor.rgb+=(relief-chop)*vec3(1.,.87,.66);
+        // Painted edges make both lips readable from the flat bottom.
+        float rim=abs(abs(cover.z)-${PIPE_LIP.toFixed(1)});
+        float dye=(1.-smoothstep(.075,.18+fwidth(cover.z),rim))*smoothstep(.55,.79,cover.w);
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.12,.42,.75),dye*(.55+.32*coarse));
         diffuseColor.rgb*=mix(vec3(1.),vec3(.38,.55,.74),vColor.b);
-        if(vColor.r>.01){
+        if(vColor.r>.01&&cover.w<.1){
           float stripe=sampleSnow(vec2(p.x*152.,(p.x+p.y)*532.));
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.14,.123,.136)*(.35+stripe*1.32+wind*.45),vColor.r);
         }
