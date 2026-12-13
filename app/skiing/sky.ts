@@ -24,13 +24,22 @@ const atmosphere = `
   }
   uniform float warmth;
   uniform float side;
-  vec3 mistColor(){return mix(vec3(.80,.881,.966),vec3(.914,.796,.827),warmth);}
-  vec3 sunDirection(){return normalize(vec3(.263*side,.145-.052*warmth,-.84));}
+  uniform float squall;
+  vec3 mistColor(){
+    return mix(mix(vec3(.80,.881,.966),vec3(.914,.796,.827),warmth),vec3(.758,.826,.898),squall);
+  }
+  uniform vec3 sunDirection;
 `
 
 // A concentric grid puts the highest density of ridges on the skyline.
 // Sharpen successive octaves into arêtes and warp their spines into gullies.
-function range(layer: number, grain: T.Texture, { noise, sunlight }: Mountain) {
+function range(
+  layer: number,
+  grain: T.Texture,
+  { noise, sunlight }: Mountain,
+  squall: { value: number },
+  sun: T.Vector3,
+) {
   const nx = layer ? 280 : 480,
     nz = layer ? 64 : 105
   const geo = new T.BufferGeometry()
@@ -69,6 +78,8 @@ function range(layer: number, grain: T.Texture, { noise, sunlight }: Mountain) {
     uniforms: {
       grain: { value: grain },
       layer: { value: layer },
+      squall,
+      sunDirection: { value: sun },
       warmth: { value: sunlight.warmth },
       side: { value: sunlight.side },
     },
@@ -103,19 +114,24 @@ function range(layer: number, grain: T.Texture, { noise, sunlight }: Mountain) {
         float fog=1.-smoothstep(-96.,22.,p.y+52.*(cuts-.5));
         float haze=.1+.285*layer+.71*fog;
         col=mix(col,mistColor(),min(.99,haze));
-        col+=vec3(1.,.78,.51)*pow(max(0.,dot(normalize(p),sunDirection())),9.)*.17;
+        col+=vec3(1.,.78,.51)*pow(max(0.,dot(normalize(p),sunDirection)),9.)*.17;
+        float veil=1.-smoothstep(-44.,75.,p.y+28.*(strata-.5));
+        col=mix(col,mistColor()+.045*(cuts-.5),squall*(.81+.18*veil));
         gl_FragColor=vec4(col,1.);
       }`,
   })
   return new T.Mesh(geo, material)
 }
 
-export function horizon(grain: T.Texture, mountain: Mountain) {
+export function horizon(grain: T.Texture, mountain: Mountain, sun: T.Vector3) {
   const vista = new T.Group()
+  const squall = { value: 0 }
   const material = new T.ShaderMaterial({
     uniforms: {
       grain: { value: grain },
       time: { value: 0 },
+      sunDirection: { value: sun },
+      squall,
       warmth: { value: mountain.sunlight.warmth },
       side: { value: mountain.sunlight.side },
     },
@@ -142,50 +158,97 @@ export function horizon(grain: T.Texture, mountain: Mountain) {
         vec2 q=v.xz/max(.035,v.y+.047)*vec2(1.55,3.15)+vec2(.008*time,12.);
         float cloud=turbulence(q+.71*turbulence(q*1.67));
         sky=mix(sky,mix(vec3(1.,.985,.967),vec3(1.,.76,.64),warmth),smoothstep(.47,.79,cloud)*.78*smoothstep(.01,.14,v.y));
-        float r=distance(v,sunDirection());
+        float r=distance(v,sunDirection);
         sky+=vec3(1.,.79,.53)*(.125/(.29+r*3.)+.27*exp(-r*9.)+.42*exp(-r*32.));
         sky=mix(sky,vec3(1.,.998,.95),1.-smoothstep(.029,.033,r));
+        vec3 overcast=mix(mistColor(),vec3(.50,.63,.78)+.23*cloud,smoothstep(.01,.26,v.y));
+        sky=mix(sky,overcast+.084*exp(-r*5.),squall);
         gl_FragColor=vec4(mix(mistColor(),sky,smoothstep(-.22,.045,v.y)),1.);
       }`,
   })
   const sky = new T.Mesh(new T.SphereGeometry(1600, 48, 32), material)
   sky.renderOrder = -5
-  vista.add(sky, range(1, grain, mountain), range(0, grain, mountain))
-  return { vista, time: material.uniforms.time }
+  const ridges = new T.Group()
+  ridges.add(
+    range(1, grain, mountain, squall, sun),
+    range(0, grain, mountain, squall, sun),
+  )
+  vista.add(sky, ridges)
+  return { vista, ridges, squall, time: material.uniforms.time }
 }
 
-// Keep the engine's shadow sampling, with a continuous corduroy and granular
-// powder surface across tile boundaries. Attenuate the ribs before aliasing.
+// One material covers all the snow. The lateral coordinate follows the
+// piste, so the ribs and blade overlaps follow its bends. The older ski
+// tracks take separate, crossing lines through the settled snow.
 export function snowMaterial(grain: T.Texture) {
   const material = new T.MeshLambertMaterial({ vertexColors: true })
   material.onBeforeCompile = (shader) => {
     shader.uniforms.grain = { value: grain }
     shader.vertexShader =
-      'varying vec3 snowUV;\n' +
+      'attribute vec3 snowpack; varying vec3 cover; varying vec3 snowUV;\n' +
       shader.vertexShader.replace(
         '#include <uv_vertex>',
-        '#include <uv_vertex>\nsnowUV=vec3(uv, color.g);',
+        '#include <uv_vertex>\nsnowUV=vec3(uv, color.g); cover=snowpack;',
       )
     shader.fragmentShader =
-      'uniform sampler2D grain; varying vec3 snowUV;\n' +
+      `
+      uniform sampler2D grain;
+      varying vec3 cover;
+      varying vec3 snowUV;
+      float sampleSnow(vec2 p){ return texture2D(grain,p/4096.).r; }
+      // A dark trough with light displaced onto the bank. Filter before
+      // repeating the shape so a narrow line never strobes in the distance.
+      float rut(float x,float separation,float width){
+        float px=fwidth(x);
+        float delta=abs(abs(mod(x+.5*separation,separation)-.5*separation)-.164);
+        float edge=width+.53*px;
+        float trench=1.-smoothstep(.09*width,edge,delta);
+        float bank=1.-smoothstep(.01*width,edge,abs(delta-width*1.12));
+        return (.57*bank-trench)*(1.-smoothstep(.045,.19,px));
+      }
+      ` +
       shader.fragmentShader.replace(
         '#include <color_fragment>',
         `
         vec2 p=snowUV.xy;
-        float coarse=texture2D(grain,p*vec2(.041,.017)).r;
-        float fine=texture2D(grain,p*.19).r;
-        float crystals=texture2D(grain,p*.53).r;
-        float groove=p.x*71.+sin(p.y*.76)*.25;
-        float corduroy=cos(groove)*(1.-smoothstep(1.3,4.2,fwidth(groove)))*snowUV.z;
-        float sparkle=smoothstep(.845,.985,crystals);
-        float graininess=.905+coarse*.103+fine*.08+.033*corduroy+sparkle*.65;
-        float wind=texture2D(grain,p*vec2(.004,.012)+coarse*.002).r;
-        float ripples=texture2D(grain,p*vec2(.017,.059)+wind*.021).r;
-        float powder=(1.-snowUV.z)*(.067*(ripples-.5)+.105*(wind-.5));
-        diffuseColor.rgb=vec3(.95,.974,1.)*(graininess+powder);
+        float groom=snowUV.z;
+        float depth=cover.x;
+        float worn=cover.y;
+        float coarse=sampleSnow(p*vec2(168.,70.));
+        float fine=sampleSnow(p*778.);
+        float crystals=sampleSnow(p*2171.);
+        float wind=sampleSnow(p*vec2(11.,21.)+coarse*1.8);
+        float ripple=sampleSnow(p*vec2(42.,167.)+wind*24.);
+        float pillows=sampleSnow(p*vec2(9.,8.)+wind*5.);
+        float dust=smoothstep(.39,.76,wind*.43+pillows*.29+coarse*.28+depth);
+        float hard=groom*(1.-.63*dust);
+
+        float pass=cover.z/4.8;
+        float groove=pass*402.12386;
+        float vis=1.-smoothstep(1.45,3.7,fwidth(groove));
+        float ribs=(sin(groove)*.151-.052*cos(groove*2.))*vis;
+        float seam=fract(pass);
+        float edge=(1.-smoothstep(.001,.034,seam))-.91*smoothstep(.978,.999,seam);
+        float overlap=.79+.21*cos(floor(pass)*2.54);
+        float cord=(ribs*overlap + edge*.215*(1.-smoothstep(.008,.09,fwidth(pass)))
+          -.036*(1.-overlap)) * hard;
+
+        float phase=p.y*.0015339808;
+        float turn=p.x+4.8*sin(phase*75.)+1.43*sin(phase*19.)+3.3;
+        float drift=p.x-3.1*sin(phase*109.+.8)+2.2*sin(phase*31.)-4.;
+        float traverse=p.x+7.5*cos(phase*33.)-2.7*cos(phase*63.);
+        float runs=rut(turn,16.,.091)*smoothstep(.08,.57,worn)
+          +rut(drift,8.,.082)*smoothstep(.3,.8,worn)
+          +rut(traverse,16.,.108)*smoothstep(.44,.92,worn);
+        float cuts=runs*(.18+.15*depth)*(.52+.78*wind);
+        float graininess=(.082*(fine-.5)+.114*(coarse-.5))*(1.-.55*hard);
+        float spindrift=(.092*(wind-.5)+.09*(ripple-.5)+.104*(pillows-.5))*(1.-hard);
+        float sparkle=smoothstep(.855,.992,crystals)*(.47+depth*.33);
+        vec3 tint=mix(vec3(.90,.941,.998),vec3(.998,.99,.985),depth);
+        diffuseColor.rgb=tint*(.998+graininess+spindrift+sparkle+cord+cuts);
         diffuseColor.rgb*=mix(vec3(1.),vec3(.38,.55,.74),vColor.b);
         if(vColor.r>.01){
-          float stripe=texture2D(grain,vec2(p.x*.037,(p.x+p.y)*.13)).r;
+          float stripe=sampleSnow(vec2(p.x*152.,(p.x+p.y)*532.));
           diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.14,.123,.136)*(.35+stripe*1.32+wind*.45),vColor.r);
         }
       `,

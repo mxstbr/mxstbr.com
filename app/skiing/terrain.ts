@@ -17,22 +17,34 @@ function tile(
   props: Prop[],
   mountain: Mountain,
 ) {
-  const { height, trail, region } = mountain
+  const { height, snow, trail, steepRow } = mountain
   const geometry = new T.BufferGeometry()
   // Resolve the near-vertical faces more finely in the downhill direction.
-  const resolution = region(0, d + TILE / 2) === 2 ? 3 : 1
+  const resolution = steepRow(d) && d % 160 >= 32 && d % 160 < 128 ? 3 : 1
   const rows = TILE * resolution + 1
   const count = rows * side
   const pos = new Float32Array(count * 3),
     norm = new Float32Array(count * 3)
-  const uv = new Float32Array(count * 2),
+  const snowpack = new Float32Array(count * 3),
+    uv = new Float32Array(count * 2),
     color = new Float32Array(count * 3)
   const indices = new Uint16Array((rows - 1) * TILE * 6)
   const values = new Float64Array((rows + 2) * (side + 2))
   let offset = 0
   for (let j = -1; j <= rows; j++)
-    for (let i = -1; i <= side; i++)
-      values[offset++] = height(x + i, d + j / resolution)
+    for (let i = -1; i <= side; i++) {
+      const X = x + i,
+        D = d + j / resolution
+      const surface = trail(X, D)
+      values[offset++] = height(X, D, surface)
+      if (i < 0 || i >= side || j < 0 || j >= rows) continue
+      const pack = snow(X, D, surface)
+      const k = (i + j * side) * 3
+      color[k + 1] = pack.groomed
+      snowpack[k] = pack.depth
+      snowpack[k + 1] = pack.tracked
+      snowpack[k + 2] = pack.across
+    }
   offset = 0
   for (let j = 0; j < rows; j++)
     for (let i = 0; i < side; i++) {
@@ -48,7 +60,6 @@ function tile(
       norm.set([-dx / l, 1 / l, dz / l], a * 3)
       uv.set([(x % 4096) + i, (d % 4096) + v], a * 2)
       color[3 * a] = smooth(1.22, 2.26, l - 1 / l)
-      color[3 * a + 1] = trail(x + i, d + v).groomed
       if (j < rows - 1 && i < TILE) {
         indices.set([a, a + 1, b, b, a + 1, b + 1], offset)
         offset += 6
@@ -80,6 +91,7 @@ function tile(
   geometry.setAttribute('position', new T.BufferAttribute(pos, 3))
   geometry.setAttribute('normal', new T.BufferAttribute(norm, 3))
   geometry.setAttribute('color', new T.BufferAttribute(color, 3))
+  geometry.setAttribute('snowpack', new T.BufferAttribute(snowpack, 3))
   geometry.setAttribute('uv', new T.BufferAttribute(uv, 2))
   geometry.setIndex(new T.BufferAttribute(indices, 1))
   const mesh = new T.Mesh(geometry, material)
@@ -93,7 +105,7 @@ export function createTerrain(
   grain: T.Texture,
   mountain: Mountain,
 ) {
-  const { height, profile, trail, scatter } = mountain
+  const { height, lift, trail, scatter } = mountain
   const snow = snowMaterial(grain)
   const tiles = new Map<
     string,
@@ -103,7 +115,7 @@ export function createTerrain(
   const near: Prop[] = []
   const matrix = new T.Object3D()
   const wires = new T.Mesh(
-    new T.CylinderGeometry(0.035, 0.035, 650, 5),
+    new T.CylinderGeometry(0.035, 0.035, 480, 5),
     new T.MeshBasicMaterial({ color: 0x243349 }),
   )
   wires.rotation.z = Math.PI / 2
@@ -116,30 +128,70 @@ export function createTerrain(
 
   // Cross-fade silhouettes with complementary screen-space masks, keeping
   // opaque depth testing and continuous shadows as the camera passes a tree.
-  const foliage = (
-    (models.getObjectByName('Pine') as T.Mesh)
+  function scenery(name: string) {
+    const source = (models.getObjectByName(name) as T.Mesh)
       .material as T.MeshStandardMaterial
-  ).clone()
-  foliage.onBeforeCompile = (shader) => {
-    shader.vertexShader =
-      'attribute float coverage; varying float vCoverage;\n' +
-      shader.vertexShader.replace(
-        '#include <begin_vertex>',
-        '#include <begin_vertex>\nvCoverage=coverage;',
-      )
-    shader.fragmentShader =
-      'varying float vCoverage;\n' +
-      shader.fragmentShader.replace(
-        '#include <clipping_planes_fragment>',
-        `
+    const material = source.clone()
+    if (material.map) {
+      material.transparent = false
+      material.depthWrite = true
+      material.alphaTest = 0.37
+      material.alphaToCoverage = true
+    }
+    material.customProgramCacheKey = () => name
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader =
+        'attribute float coverage; varying float vCoverage;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvCoverage=coverage;',
+        )
+      shader.fragmentShader =
+        'varying float vCoverage;\n' +
+        shader.fragmentShader.replace(
+          '#include <clipping_planes_fragment>',
+          `
         #include <clipping_planes_fragment>
         if(abs(vCoverage)<1.){
           float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.00584))));
           if(vCoverage<0.?grain<1.+vCoverage:grain>=vCoverage)discard;
         }
       `,
-      )
+        )
+      if (name === 'Granite') {
+        // Keep the cracks fixed in object space as the world scrolls past.
+        shader.uniforms.grain = { value: grain }
+        shader.vertexShader =
+          'varying vec3 rockPos;\n' +
+          shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\n rockPos=position+instanceMatrix[0].xyz*2.9;',
+          )
+        shader.fragmentShader =
+          'uniform sampler2D grain; varying vec3 rockPos;\n' +
+          shader.fragmentShader.replace(
+            '#include <color_fragment>',
+            `
+          #include <color_fragment>
+          vec2 coord=vec2(rockPos.x+.78*rockPos.z,rockPos.y+.24*rockPos.x-.14*rockPos.z);
+          float grainRock=texture2D(grain,coord*vec2(.025,.092)).r;
+          float bedding=texture2D(grain,coord*vec2(.086,.443)+.015*grainRock).r;
+          float shale=texture2D(grain,coord*.79).r;
+          float fracture=1.-smoothstep(.012,.09,abs(.54-grainRock+.18*(shale-.5)));
+          float bare=1.-smoothstep(.29,.63,diffuseColor.g);
+          vec3 granite=diffuseColor.rgb*(.41+.61*bedding+.54*shale+.38*grainRock-.38*fracture);
+          float frost=smoothstep(.63,.87,.49*grainRock+.35*bedding+.22*shale);
+          diffuseColor.rgb=mix(diffuseColor.rgb*(.96+.08*shale),mix(granite,vec3(.61,.73,.81),.46*frost),bare);
+          `,
+          )
+      }
+    }
+    return material
   }
+  const foliage = scenery('Pine'),
+    birch = scenery('Birch'),
+    granite = scenery('Granite')
+
   function put(
     name: string,
     x: number,
@@ -156,7 +208,14 @@ export function createTerrain(
         name === 'Pylon' ? pylon : (models.getObjectByName(name) as T.Mesh)
       batch = new T.InstancedMesh(
         model.geometry,
-        coverage === undefined ? model.material : foliage,
+        coverage === undefined
+          ? model.material
+          : name === 'Granite' || name === 'Buttress'
+            ? granite
+            : model.material instanceof T.MeshStandardMaterial &&
+                model.material.map
+              ? foliage
+              : birch,
         name.endsWith('Far') ? 2100 : 400,
       )
       if (coverage !== undefined) {
@@ -178,8 +237,16 @@ export function createTerrain(
     }
     if (batch.count >= batch.instanceMatrix.count) return
     matrix.position.set(x, y, z)
-    matrix.rotation.set(0, yaw, 0)
     matrix.scale.set(s, h, s)
+    if (isTree(name) || name.endsWith('Far')) {
+      matrix.rotation.set(
+        0.035 * Math.sin(yaw * 5),
+        yaw,
+        0.048 * Math.sin(yaw * 7.2),
+        'YXZ',
+      )
+      matrix.scale.z *= 0.92 + 0.18 * Math.cos(yaw * 4.1)
+    } else matrix.rotation.set(0, yaw, 0)
     matrix.updateMatrix()
     if (coverage !== undefined)
       batch.geometry.getAttribute('coverage').setX(batch.count, coverage)
@@ -259,10 +326,11 @@ export function createTerrain(
         const rock = p.model === 'Granite' || p.model === 'Buttress'
         const h = p.scale * (p.stretch ?? 1)
         let alpha = 1
-        if ((tree || rock) && distance < 140) {
+        const board = p.model === 'CliffWarning' || p.model.endsWith('Gate')
+        if ((tree || rock || board) && distance < 140) {
           const along = (dx * camX - dd * camZ) / (camX * camX + camZ * camZ)
           const lateral = Math.hypot(dx - camX * along, dd + camZ * along)
-          const width = p.scale * (tree ? 1.63 : 1.04)
+          const width = p.scale * (tree || board ? 1.63 : 1.04)
           alpha =
             1 -
             smooth(-0.08, 0.22, along) *
@@ -283,28 +351,33 @@ export function createTerrain(
           p.yaw,
           p.scale,
           h,
-          tree || rock ? alpha : undefined,
+          tree || rock || board ? alpha : undefined,
         )
       }
     })
-    // Opposing cabins move independently of the player's traversal.
-    const line = 48 + Math.round((d - 48) / 1920) * 1920
-    const liftY = 18 + profile(0, line)
-    const z = d - line
-    wires.visible = second.visible = Math.abs(z) < 205
-    if (wires.visible) {
-      wires.position.set(0, liftY - y, z + 3.25)
-      second.position.set(0, liftY - y, z - 3.25)
-      for (let i = -3; i <= 3; i++) {
-        const postX = (Math.round((x - 32) / 96) + i) * 96 + 32
-        const foot = height(postX, line)
-        put('Tower', postX - x, liftY - y, z)
-        const span = liftY - foot - 2
+    const line = lift(x, d)
+    wires.visible = second.visible = !!line && Math.abs(line.d - d) < 180
+    if (line && wires.visible) {
+      const z = d - line.d
+      const liftY = line.y - y
+      wires.position.set(line.x - x, liftY, z + 3.25)
+      second.position.set(line.x - x, liftY, z - 3.25)
+      for (let i = -240; i <= 240; i += 96) {
+        const postX = line.x + i
+        const foot = height(postX, line.d)
+        put('Tower', postX - x, liftY, z)
+        const span = line.y - foot - 2
         if (span > 0) put('Pylon', postX - x, foot - y, z, 0, 1, span)
-        for (const s of [-1, 1]) {
-          const offset = (time * 4.1 * s + s * 9 - x) % 62
-          put('Gondola', i * 62 + offset, liftY - y, z + s * 3.25)
-        }
+      }
+      for (let i = 0; i < 16; i++) {
+        const phase = (time * 4.1 + i * 60) % 960
+        const sign = phase < 480 ? 1 : -1
+        put(
+          'Gondola',
+          line.x - x + 240 - Math.abs(phase - 480),
+          liftY,
+          z + sign * 3.25,
+        )
       }
     }
     instances.forEach((batch) => {

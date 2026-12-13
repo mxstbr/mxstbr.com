@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { loadGame, type Mode } from './game'
-import { regions } from './mountain'
+import { regions, WILD } from './mountain'
 import { useWorlds, Worlds } from './worlds'
 import type { Controls } from './physics'
 
@@ -93,7 +93,8 @@ const stats = {
   speed: 0,
   distance: 0,
   points: 0,
-  area: 0,
+  area: WILD,
+  race: '',
   message: '',
   air: false,
 }
@@ -143,6 +144,14 @@ export default function Skiing() {
           distance: Math.floor(p.distance),
           points: p.points,
           area: p.area,
+          race: p.race
+            ? p.race.hits +
+              '/' +
+              p.race.course.gates +
+              ' gates · ' +
+              p.race.elapsed.toFixed(1) +
+              's'
+            : '',
           air: p.airborne,
           message:
             p.crash > 0
@@ -275,6 +284,12 @@ export default function Skiing() {
       const held = (a: string, b: string) => pressed.has(a) || pressed.has(b)
       input.steer =
         Number(held('ArrowRight', 'KeyD')) - Number(held('ArrowLeft', 'KeyA'))
+      if (
+        down &&
+        !event.repeat &&
+        ['ArrowLeft', 'ArrowRight', 'KeyA', 'KeyD'].includes(k)
+      )
+        input.tap = input.steer
       input.tuck = held('ArrowUp', 'KeyW')
       input.brake = held('ArrowDown', 'KeyS')
       if (down && !event.repeat) {
@@ -296,12 +311,16 @@ export default function Skiing() {
     }
   }, [mode, help, muted, library])
 
-  function touch(name: keyof Controls, label: string, direction?: -1 | 1) {
+  function touch(
+    name: Exclude<keyof Controls, 'tap'>,
+    label: string,
+    direction?: -1 | 1,
+  ) {
     const press = (active: boolean) => {
       const input = game.current?.input
       if (!input) return
       if (name === 'steer') {
-        if (active) input.steer = direction!
+        if (active) input.tap = input.steer = direction!
         else if (input.steer === direction) input.steer = 0
       } else if (active || name === 'tuck' || name === 'brake')
         input[name] = active
@@ -420,7 +439,7 @@ export default function Skiing() {
             )}
           </div>
           <footer>
-            <Location area={0} />
+            <Location area={WILD} />
             <button
               className="seed"
               onClick={() => setLibrary(true)}
@@ -436,6 +455,7 @@ export default function Skiing() {
           <div className="score">
             <Location area={hud.area} />
             <strong>{hud.points.toLocaleString()}</strong> pts
+            {hud.race && <div className="race-time">{hud.race}</div>}
           </div>
           <div className="readout">
             <div>
@@ -520,8 +540,11 @@ export default function Skiing() {
             </p>
             <p>
               Drag across the snow to steer, or tap the arrows to adjust your
-              line and hold to carve. Pass between matching gates and finish
-              rotations before landing to score.
+              line and hold to carve. Finish rotations before landing to score.
+            </p>
+            <p>
+              Ski through Start to race. Pass between matching flags and cross
+              Finish to stop the clock. Ski around the arches to explore freely.
             </p>
             <button className="primary" onClick={close}>
               Got it

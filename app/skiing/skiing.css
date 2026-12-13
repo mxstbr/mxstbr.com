@@ -494,22 +494,25 @@ kbd {
 }
 @media (pointer: coarse) and (max-width: 610px) {
   .pad > div {
-    width: 123px;
+    --key: clamp(46px, 14.8vw, 58px);
+    --space: clamp(5px, 1.75vw, 7px);
+    gap: var(--space);
+    width: calc(2 * var(--key) + var(--space));
     flex-wrap: wrap;
   }
   .pad button {
-    width: 58px;
-    height: 58px;
+    width: var(--key);
+    height: var(--key);
   }
   .pad button[aria-label='Brake'] {
     order: -1;
-    margin-right: 65px;
+    margin-right: calc(var(--key) + var(--space));
   }
   .readout {
     left: 50%;
     translate: -50% 0;
-    bottom: 32px;
-    width: 67px;
+    bottom: max(32px, env(safe-area-inset-bottom));
+    width: clamp(56px, 17vw, 67px);
     text-align: center;
   }
   .readout strong {
@@ -667,7 +670,25 @@ kbd {
   .actions button {
     padding: 0 0.72em;
   }
-  .readout {
-    bottom: 155px;
+}
+.race-time {
+  margin-top: 6px;
+  background: #071d33bd;
+  padding: 0.45em 0.82em;
+  width: fit-content;
+  font-size: clamp(11px, 1.1vw, 15px);
+  letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  font-style: normal;
+  border-radius: 6px;
+}
+@media (max-height: 540px) {
+  .callout {
+    top: 12%;
+  }
+}
+@media (max-width: 420px) {
+  .callout {
+    font-size: 5.7vw;
   }
 }

@@ -38,8 +38,16 @@ export async function loadGame(
     new T.Color(day).lerp(new T.Color(late), warmth)
   const fog = new T.Fog(tint(0xcce1f6, 0xe9cbd3), 36, 164)
   scene.fog = fog
+  const clear = fog.color.clone(),
+    storm = new T.Color(0xc1d3e5)
   const light = new T.DirectionalLight(tint(0xffe0b1, 0xffab7c), 3.1)
-  light.position.set(46 * side, 24 - 8 * warmth, -16)
+  // One sun direction for the visible disc, warm key and cast shadows.
+  const sun = new T.Vector3(
+    0.268 * side,
+    0.144 - 0.052 * warmth,
+    -0.84,
+  ).normalize()
+  light.position.copy(sun).multiplyScalar(61)
   light.castShadow = true
   light.shadow.mapSize.setScalar(compact ? 1024 : 2048)
   Object.assign(light.shadow.camera, {
@@ -61,11 +69,11 @@ export async function loadGame(
       1.81,
     ),
   )
-  const bounce = new T.DirectionalLight(0xfff3f2, 0.69)
+  const bounce = new T.DirectionalLight(0xfff3f2, 0.85)
   bounce.position.set(-2 * side, 2, 4)
   scene.add(bounce)
   const grain = noiseMap(slope)
-  const sky = horizon(grain, slope)
+  const sky = horizon(grain, slope, sun)
   const skier = athlete(models)
   const spray = effects(scene, slope)
   const world = createTerrain(scene, models, grain, slope)
@@ -109,8 +117,13 @@ export async function loadGame(
       (portrait ? 0.75 : 0.54) + 0.19 * smooth(0.5, 1.25, Math.abs(run.yaw))
     heading = damp(heading, run.yaw * follow, 7.5, dt)
     bank = damp(bank, run.turn, 8, dt)
-    const orbit = heading + bank * (portrait ? 0.077 : 0.148)
-    const behind = mix(4.85 + 0.27 * speed, portrait ? 5.35 : 4.48, intro)
+    const orbit =
+      heading + bank * mix(-0.023, 0.148, smooth(0.36, 0.93, camera.aspect))
+    const behind = mix(
+      4.76 + 0.29 * speed + (portrait ? 0.31 : 0),
+      portrait ? 5.35 : 4.48,
+      intro,
+    )
     const camX = -Math.sin(orbit) * behind
     const camZ = Math.cos(orbit) * behind
     world.update(run.x, run.d, run.y, time, camX, camZ, compact)
@@ -164,11 +177,15 @@ export async function loadGame(
     )
     camera.updateProjectionMatrix()
     sky.vista.position.copy(camera.position)
-    sky.vista.rotation.y =
+    sky.ridges.rotation.y =
       0.24 * Math.sin(run.d * 0.0015) + 0.2 * Math.sin(run.x * 0.002)
-    fog.far = (compact ? 127 : 164) - 42 * powder
-    light.intensity = 3.1 + warmth * 0.29 - 0.84 * powder + 0.25 * cliffs
-    bounce.intensity = 0.69 + 0.19 * powder
+    const squall = smooth(0.04, 0.96, powder)
+    sky.squall.value = squall
+    fog.color.copy(clear).lerp(storm, squall)
+    fog.near = 36 - 17 * squall
+    fog.far = mix(compact ? 127 : 164, compact ? 79 : 96, powder)
+    light.intensity = 3.15 + warmth * 0.22 - 2.31 * squall - 0.26 * cliffs
+    bounce.intensity = 0.85 + 0.17 * squall
     sky.time.value = time
     renderer.render(scene, camera)
     if (mode === 'playing') {

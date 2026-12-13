@@ -27,6 +27,7 @@ export function sound() {
   }
   const wind = channel('lowpass'),
     carve = channel('bandpass'),
+    powder = channel('lowpass'),
     thump = channel('lowpass')
   let score = 0
   function update(p: Run) {
@@ -36,8 +37,20 @@ export function sound() {
       speed * 0.55,
       150 + speed * 440 + 45 * Math.sin(context.currentTime * 4),
     )
-    carve(p.airborne ? 0 : speed * (0.043 + 0.13 * edge), 1500 + edge * 970)
-    thump(p.impact ** 3 * 0.82, 185)
+    const { depth, groomed, tracked } = p.snow
+    const sliding = p.airborne ? 0 : speed
+    const chatter = tracked * Math.sin(p.distance * 1.35) * 0.16
+    carve(
+      sliding *
+        (0.043 + 0.13 * edge) *
+        (0.94 + 0.3 * groomed - 0.68 * depth + chatter),
+      1440 + edge * 970 + 580 * groomed,
+    )
+    powder(
+      sliding * (0.16 + 0.38 * edge) * depth,
+      465 + 120 * speed + 180 * edge,
+    )
+    thump(p.impact ** 3 * (0.82 - 0.28 * depth), 185)
     if (score < p.points) {
       const chime = context.createOscillator()
       const env = context.createGain()

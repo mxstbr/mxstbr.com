@@ -7,6 +7,7 @@ export const regions = [
   'Shirakaba Woods',
   'Granite Cirque',
   'Glacier Park',
+  'High Country',
 ]
 export const clamp = (v: number, low = 0, high = 1) =>
   Math.max(low, Math.min(high, v))
@@ -15,9 +16,15 @@ export function smooth(a: number, b: number, value: number) {
   const t = clamp((value - a) / (b - a))
   return t * t * (3 - 2 * t)
 }
-const LENGTH = 480
-const cycle = 4 * LENGTH
-const apronGrade = 0.22
+export const RESORT = 0,
+  WOODS = 1,
+  CIRQUE = 2,
+  PARK = 3,
+  WILD = 4
+export const LENGTH = 640
+export const BASIN = 768
+const cycle = 6 * LENGTH
+const apronGrade = 0.183
 const faceHeight = [11, 15, 9, 13]
 const priorDrop = [0, 11, 26, 35]
 const extraDescent = LENGTH * apronGrade + 48
@@ -29,7 +36,10 @@ export function isTree(model: string) {
   return trees.some((species) => species === model)
 }
 
+export type Course = { x: number; start: number; finish: number; gates: number }
 export type Prop = {
+  course?: Course
+  gateX?: number
   model: string
   x: number
   d: number
@@ -63,20 +73,70 @@ export function mountain(seed: number) {
     )
   }
 
-  function zone(x: number, d: number) {
+  // Broad watersheds have their own sequence of biomes. The headwall
+  // stays at a shared altitude, but can flatten into a tree-lined pass in
+  // the next valley. Keep only the small working set around active tiles.
+  function headwall(block: number) {
+    if (block === 0 && seed === CLASSIC) return 2
+    return 1 + Math.floor((block === 0 ? 3 : 4) * random(block, 91, 39))
+  }
+  const plans: { valley: number; block: number; areas: number[] }[] = []
+  function kind(valley: number, row: number) {
+    if (row < 0) return WILD
+    const block = Math.floor(row / 6)
+    const key = (valley & 7) + ((block & 3) << 3)
+    let plan = plans[key]
+    if (!plan || plan.valley !== valley || plan.block !== block) {
+      const pick = (i: number) => random(valley, block, i + 961)
+      const forest = pick(7) < 0.62 ? WOODS : WILD
+      // The starting valley always has a backcountry approach and a
+      // chance to try every discipline. Shuffle the order on new worlds.
+      const opening = valley === 0 && block === 0
+      const areas = opening
+        ? [WILD, WOODS, RESORT, forest, PARK]
+        : [
+            WILD,
+            WOODS,
+            pick(8) < 0.7 ? RESORT : forest,
+            forest,
+            pick(9) < 0.42 ? PARK : WILD,
+          ]
+      const keep = opening ? (seed === CLASSIC ? areas.length : 2) : 0
+      for (let i = areas.length - 1; i > keep; i--) {
+        const j = keep + Math.floor(pick(i) * (i + 1 - keep))
+        const area = areas[j]
+        areas[j] = areas[i]
+        areas[i] = area
+      }
+      areas.splice(
+        headwall(block),
+        0,
+        valley === 0 || pick(13) < 0.66 ? CIRQUE : WILD,
+      )
+      if (block === 0 && !opening) areas[0] = pick(4) < 0.68 ? WOODS : WILD
+      plan = plans[key] = { valley, block, areas }
+    }
+    return plan.areas[row % 6]
+  }
+
+  function valleyCoord(x: number, d: number) {
     return (
-      (d + 14 * Math.sin(x * 0.004) + 30 * (noise(x / 380, d / 650) - 0.5)) /
-      LENGTH
+      (x + 167 * (noise(x / 470, d / 306) - 0.5) + 20 * Math.sin(d * 0.009)) /
+      BASIN
     )
   }
-  function kind(i: number) {
-    if (i < 1) return 0
-    // Shuffle pairs deeper in the mountain, always visiting all four regions.
-    const block = Math.floor(i / 4)
-    return ((i % 4) + (block && random(block, 0) > 0.5 ? 2 : 0)) % 4
+  function rowCoord(x: number, d: number) {
+    const offset =
+      96 * (noise(x / 298, d / 390) - 0.5) + 18 * Math.sin(x * 0.012)
+    // Keep the complete rim inside the rock biome at both ends.
+    const block = Math.floor(d / cycle)
+    const mid = block * cycle + (headwall(block) + 0.5) * LENGTH
+    const warp =
+      0.28 + 0.72 * smooth(LENGTH * 0.5, LENGTH * 0.84, Math.abs(d - mid))
+    return (d + warp * offset) / LENGTH
   }
   function region(x: number, d: number) {
-    return kind(Math.floor(zone(x, d)))
+    return kind(Math.round(valleyCoord(x, d)), Math.floor(rowCoord(x, d)))
   }
 
   const sunlight = {
@@ -93,62 +153,141 @@ export function mountain(seed: number) {
   }
   function trail(x: number, d: number) {
     const lane = Math.round(x / 96)
-    const gap = Math.abs(x - center(lane, d))
-    const z = zone(x, d),
-      n = Math.floor(z),
-      blend = smooth(0.32, 0.49, Math.abs(z - n - 0.5))
-    const here = kind(n),
-      next = kind(z - n < 0.5 ? n - 1 : n + 1)
-    function amount(type: number) {
+    const across = x - center(lane, d)
+    const gap = Math.abs(across)
+    const col = valleyCoord(x, d),
+      row = rowCoord(x, d) - 0.5
+    const a = Math.round(col),
+      b = Math.round(row)
+    const cx = col < a ? a - 1 : a + 1,
+      cy = row < b ? b - 1 : b + 1
+    const u = 0.5 * smooth(0.372, 0.5, Math.abs(col - a))
+    const v = 0.5 * smooth(0.36, 0.5, Math.abs(row - b))
+    const area = kind(a, b),
+      neighbor = u ? kind(cx, b) : area,
+      below = v ? kind(a, cy) : area
+    const corner = u && v ? kind(cx, cy) : area
+    function amount(id: number) {
       return (
-        (here === type ? 1 - 0.5 * blend : 0) +
-        (next === type ? 0.5 * blend : 0)
+        (area === id ? (1 - u) * (1 - v) : 0) +
+        (neighbor === id ? u * (1 - v) : 0) +
+        (below === id ? v * (1 - u) : 0) +
+        (corner === id ? u * v : 0)
       )
     }
-    const park = amount(3)
-    const powder = amount(1)
+    const park = amount(PARK),
+      powder = amount(WOODS),
+      cliffs = amount(CIRQUE)
+    const wild = amount(WILD),
+      resort = amount(RESORT)
     const width =
       14 +
       park * 6 -
       powder * 9 -
-      amount(2) * 4 +
-      3 * (noise(lane * 15, d / 55) - 0.5)
-    const groomed = (amount(0) + park) * (1 - smooth(width - 3, width + 1, gap))
-    return { lane, gap, width, groomed, park, powder, cliffs: amount(2) }
+      cliffs * 4 -
+      wild * 5 +
+      (3 + wild * 9) * (noise(lane * 15, d / 55) - 0.5)
+    const groomed =
+      (resort + park) * (1 - smooth(width - 1.7, width + 0.6, gap))
+    return {
+      lane,
+      gap,
+      across,
+      width,
+      groomed,
+      park,
+      powder,
+      cliffs,
+      wild,
+      resort,
+      area,
+    }
   }
 
+  // A continuous snowpack drives the texture, edge grip, ski penetration,
+  // plumes and sound. Sheltered pockets keep fresh snow even on a busy run.
+  function snow(x: number, d: number, surface = trail(x, d)) {
+    const { groomed, powder, cliffs, resort, across, park } = surface
+    const lee = noise(x / 36 + 61, d / 88)
+    const drift = noise(x / 10, d / 28 + 413)
+    const traffic = noise(x / 30 + 194, d / 72 + 35)
+    const dust = smooth(0.36, 0.92, lee * 0.55 + drift * 0.45)
+    const tracked =
+      smooth(
+        0.38,
+        0.72,
+        traffic + 0.12 * resort - 0.21 * powder - 0.07 * cliffs,
+      ) *
+      (1 - 0.59 * groomed) *
+      (1 - 0.55 * park)
+    const loose = clamp(
+      0.17 + 0.46 * dust + 0.55 * powder - 0.11 * cliffs - 0.2 * tracked,
+      0.095,
+      1,
+    )
+    const depth = mix(loose, 0.018 + 0.135 * dust * dust, groomed)
+    return { depth, groomed, tracked, across, powder }
+  }
+
+  // Share the vertex spacing across a whole row, including bypass gullies.
+  function steepRow(d: number) {
+    const block = Math.floor(d / cycle)
+    return block >= 0 && Math.floor(d / LENGTH) % 6 === headwall(block)
+  }
+
+  // Thousands of height samples can lie on one wind lip. Bound the
+  // working set explicitly so the cache never grows during a long run.
+  const features: ReturnType<typeof makeFeature>[] = []
   function feature(lane: number, row: number) {
-    const start = lane === 0 && row === 0
+    const key = (lane & 7) + ((row & 7) << 3)
+    const stored = features[key]
+    if (stored?.lane === lane && stored.row === row) return stored
+    return (features[key] = makeFeature(lane, row))
+  }
+  function makeFeature(lane: number, row: number) {
+    const first = lane === 0 && row === 0
     const d =
       row * 112 +
-      (start
+      (first
         ? seed === CLASSIC
           ? 64
-          : 55 + Math.floor(random(1, 0, 85) * 20)
+          : 61 + Math.floor(random(1, 0, 85) * 18)
         : 39 + Math.floor(random(lane, row, 55) * 38))
-    const x = start
+    const x = first
       ? 0
       : Math.round(center(lane, d) + (random(lane, row, 27) - 0.5) * 15)
     const type = region(x, d)
-    const width = 3.8 + random(lane, row, 99) * 2
-    const height = type === 3 ? 4.4 : 2.9
+    // Wind lips are wide, irregular rolls of snow. Only the park has
+    // constructed kickers, flags or a halfpipe.
+    const natural = type === WILD
     const active =
-      type !== 2 &&
-      region(x, d + 44) !== 2 &&
-      region(x, d - 19) !== 2 &&
-      (type !== 1 || random(lane, row, 1) > 0.55)
-    return { x, d, width, height, active }
+      (type === PARK || (natural && (first || random(lane, row, 1) > 0.76))) &&
+      region(x, d + 44) === type &&
+      region(x, d - 19) === type
+    const width = natural
+      ? 9 + 6 * random(lane, row, 99)
+      : 3.8 + random(lane, row, 99) * 2
+    return {
+      lane,
+      row,
+      x,
+      d,
+      width,
+      height: natural ? 2.45 : 4.4,
+      active,
+      natural,
+    }
   }
 
   // Every cirque loses the same total elevation, even in the bypass gullies.
   // The lip can wander laterally without adding a mound on either side.
   function cliffBand(x: number, block: number, band: number) {
     const id = block * 4 + band
-    const start = block * cycle + (kind(block * 4) === 2 ? 0 : 2 * LENGTH)
+    const start = block * cycle + headwall(block) * LENGTH
     const lip =
       start +
-      band * 120 +
-      60 +
+      band * 160 +
+      80 +
       8 * Math.sin(x * 0.055 + id * 4) +
       13 * (noise(x / 19, id + 87) - 0.5) +
       3 * (noise(x / 5, id + 33) - 0.5) +
@@ -156,22 +295,28 @@ export function mountain(seed: number) {
     const traverse =
       x + 11 * Math.sin(id * 5.34) + 16 * (noise(x / 60, id + 18) - 0.5)
     const apron = Math.abs(traverse - Math.round(traverse / 96) * 96)
-    const exposure = 1 - smooth(19, 41, apron)
+    const coord = valleyCoord(x, lip)
+    const valley = Math.round(coord)
+    const row = block * 6 + headwall(block)
+    const face =
+      kind(valley, row) === CIRQUE
+        ? 1 - smooth(0.375, 0.49, Math.abs(coord - valley))
+        : 0
+    const exposure = (1 - smooth(19, 41, apron)) * face
     return { lip, exposure, depth: faceHeight[band] }
   }
 
   function profile(x: number, d: number) {
     if (d < 0) return -0.32 * d
     const block = Math.floor(d / cycle)
-    const approach =
-      d - block * cycle - (kind(block * 4) === 2 ? 0 : 2 * LENGTH)
+    const approach = d - block * cycle - headwall(block) * LENGTH
     const initial = -0.32 * d - block * extraDescent
     if (approach <= 0) return initial
     if (approach >= LENGTH) return initial - extraDescent
-    const band = Math.floor(approach / 120)
+    const band = Math.floor(approach / 160)
     const { lip, exposure, depth } = cliffBand(x, block, band)
     const drop = mix(
-      smooth(-37, 37, d - lip),
+      smooth(-55, 55, d - lip),
       smooth(-0.5, 1.55, d - lip),
       exposure,
     )
@@ -183,32 +328,96 @@ export function mountain(seed: number) {
     return f.active && Math.abs(f.d - d) < 2 && Math.abs(x - f.x) < f.width
   }
 
-  function height(x: number, d: number) {
-    const { lane, gap, groomed, park, powder, cliffs } = trail(x, d)
+  const summit = 2.7 + (noise(0, 0) - 0.5) * (5 + 1.4 + 0.65 + 0.15 + 9 + 2.9)
+  function height(x: number, d: number, surface = trail(x, d)) {
+    const { lane, gap, groomed, park, powder, cliffs, wild } = surface
     const rolling =
       5 * (noise(x / 58, d / 59) - 0.5) + 1.4 * (noise(x / 19, d / 24) - 0.5)
     const rough =
       (noise(x / 8, d / 9) - 0.5) * 0.65 + (noise(x / 3, d / 5) - 0.5) * 0.15
-    const bank = smooth(9, 36, gap)
+    const bank = smooth(10, 35, gap) * (1 - groomed)
     let y =
       profile(x, d) +
       2.7 * Math.cos(d * 0.025) +
-      rolling * (1 - 0.75 * groomed) +
-      rough * (1 - 0.92 * groomed) +
-      bank * (1.65 + noise(x / 34, d / 46) * (3 + cliffs * 2 + powder))
+      rolling * (1 - 0.89 * groomed) +
+      rough * (1 - 0.988 * groomed) +
+      bank *
+        (1.65 + noise(x / 34, d / 46) * (3 + cliffs * 2 + powder)) *
+        (1 - 0.8 * wild)
+    // Wind-shaped bowls span several lines in the open backcountry.
+    y +=
+      wild *
+      (9 * (noise(x / 67, d / 108) - 0.5) + 2.9 * (noise(x / 14, d / 31) - 0.5))
     // Low powder pillows in the woods leave room to link turns.
-    y += powder * bank * 1.25 * (noise(x / 12, d / 13) - 0.5)
+    y += powder * (0.35 + bank * 1.1) * (noise(x / 12, d / 13) - 0.5)
+    y +=
+      powder *
+      (0.18 + 0.55 * bank) *
+      smooth(0.34, 0.89, noise(x / 5 + 62, d / 6))
     // Both walls roll up into a lip, then feather back into the surrounding slope.
-    const pipe = park * park * (1 - smooth(17, 29, gap))
+    const pipe = lane % 4 === 0 ? park * park * (1 - smooth(17, 29, gap)) : 0
     y += pipe * 5.6 * Math.pow(smooth(3, 15, gap), 2)
     const f = feature(lane, Math.floor(d / 112))
     const t = d - f.d
-    if (f.active && Math.abs(x - f.x) < f.width + 3 && t >= -13 && t <= 6) {
+    if (f.active && f.natural) {
+      const dx = (x - f.x) / f.width
+      const along = t - 1.8 * dx + 2.4 * dx * dx
+      const roll = smooth(-15, 0, along) * (1 - smooth(0, 7, along))
+      y += f.height * roll * (1 - smooth(0.15, 1, Math.abs(dx)))
+    } else if (
+      f.active &&
+      Math.abs(x - f.x) < f.width + 3 &&
+      t >= -13 &&
+      t <= 6
+    ) {
       const mask = 1 - smooth(f.width * 0.62, f.width + 3, Math.abs(x - f.x))
       const rise = Math.pow(clamp(1 + t / 13), 2)
       y += mask * f.height * rise * (1 - smooth(0, 6, t))
     }
+    // The rider waits on a small planar platform at the summit.
+    if (d < 10 && d > -10 && Math.abs(x) < 10)
+      return mix(summit - 0.32 * d, y, smooth(1.7, 10, Math.hypot(x, d)))
     return y
+  }
+
+  // A race occupies one piste in a selected resort, never all the groomers.
+  // Leave a free traverse on both sides of each arch.
+  function course(valley: number, row: number): Course | undefined {
+    const first = valley === 0 && row < 6
+    if (
+      kind(valley, row) !== RESORT ||
+      (!first && random(valley, row, 220) > 0.45)
+    )
+      return
+    const start = row * LENGTH + 123 + Math.floor(random(valley, row, 224) * 28)
+    const offset =
+      seed === CLASSIC && first
+        ? 0
+        : Math.round((random(valley, row, 227) - 0.5) * 4)
+    return {
+      x: valley * BASIN + 96 * offset,
+      start,
+      finish: row * LENGTH + 504,
+      gates: 8 + Math.floor(3 * random(valley, row, 225)),
+    }
+  }
+  function station(race: Course, index: number) {
+    const lane = race.x / 96
+    const d = mix(race.start, race.finish, index / (race.gates + 1))
+    const bend =
+      index === 0 || index > race.gates
+        ? 0
+        : (index % 2 ? 1 : -1) * (3.75 + random(lane, index, 211) * 2)
+    return { x: center(lane, d) + bend, d }
+  }
+
+  // One finite lift span per resort, anchored over the ungroomed dividers.
+  function lift(x: number, d: number) {
+    const valley = Math.round(x / BASIN)
+    const row = Math.floor(d / LENGTH)
+    if (kind(valley, row) !== RESORT) return
+    const line = row * LENGTH + 260
+    return { x: valley * BASIN, d: line, y: profile(0, line) + 18 }
   }
 
   function scatter(tx: number, td: number) {
@@ -259,16 +468,21 @@ export function mountain(seed: number) {
           11 * (noise(glade, d / 68) - 0.5)
         if (Math.abs(x - line) < 6.6 - 2 * t.powder) continue
         const density =
-          0.45 +
+          0.45 -
+          0.24 * t.wild +
           0.28 * t.powder -
           0.24 * t.cliffs -
           0.13 * t.park +
           0.48 * (grove - 0.5)
-        if (pick(4) > density) continue
-        const size = 0.58 + 0.67 * pick(6)
+        if (
+          pick(4) > density ||
+          (t.cliffs > 0.49 && (t.gap < 14 || Math.abs(x - 96 * t.lane) < 10))
+        )
+          continue
+        const size = (0.58 + 0.67 * pick(6)) * (1 - 0.19 * t.wild)
         // Avoid planting trees on exposed vertical rock.
         if (Math.abs(height(x, d - 2) - height(x, d + 2)) > 4) continue
-        if (pick(5) < 0.063 + 0.59 * t.cliffs) {
+        if (pick(5) < 0.045 + 0.85 * t.cliffs + 0.29 * t.wild) {
           add(
             'Granite',
             x,
@@ -282,22 +496,28 @@ export function mountain(seed: number) {
           const pickTree = pick(9) * 0.84 + noise(x / 20, d / 27) * 0.16
           const species =
             t.powder > 0.5
-              ? pickTree < 0.28
+              ? pickTree < 0.45
                 ? 'Birch'
-                : pickTree < 0.44
+                : pickTree < 0.55
                   ? 'StonePine'
-                  : pickTree < 0.84
+                  : pickTree < 0.93
                     ? 'Fir'
                     : 'Pine'
-              : pickTree < 0.16
-                ? 'Birch'
-                : pickTree < 0.36
-                  ? 'Spruce'
-                  : pickTree < 0.51
-                    ? 'StonePine'
-                    : pickTree < 0.82
-                      ? 'Pine'
-                      : 'Fir'
+              : t.wild > 0.5
+                ? pickTree < 0.36
+                  ? 'StonePine'
+                  : pickTree < 0.73
+                    ? 'Fir'
+                    : 'Spruce'
+                : pickTree < 0.06
+                  ? 'Birch'
+                  : pickTree < 0.36
+                    ? 'Spruce'
+                    : pickTree < 0.51
+                      ? 'StonePine'
+                      : pickTree < 0.82
+                        ? 'Pine'
+                        : 'Fir'
           add(
             species,
             x,
@@ -314,79 +534,71 @@ export function mountain(seed: number) {
             (species === 'Spruce' ? 1.32 : species === 'StonePine' ? 0.86 : 1)
         }
       }
-    // A small clearing at the summit frames the first drop.
+    // An open saddle with two uneven clusters, never a funnel or gate.
     if (tx === 0 && td === 0) {
       for (const [x, d, s, k] of [
-        [-9, 4, 1.01, 0],
-        [-13, 10, 1.05, 3],
-        [-7.8, 13, 0.77, 4],
-        [-16, 19, 1.19, 2],
-        [-11, 23, 0.81, 0],
-        [-14, 31, 1.21, 3],
-        [-20, 36, 1.35, 1],
-        [7.2, 6, 1.13, 1],
-        [11, 11, 1.1, 3],
-        [8.4, 17, 0.79, 2],
-        [15, 21, 1.07, 0],
-        [11, 27, 0.76, 4],
-        [18, 30, 0.93, 1],
-        [15, 38, 1.02, 3],
-        [-9.7, 39, 0.67, 2],
-      ]) {
-        const tree =
-          seed === CLASSIC || d <= 6
-            ? k
-            : Math.floor(random(x, d, 20) * trees.length)
-        add(trees[tree], x, d, s * (0.87 + 0.25 * random(x, d, 52)), d, 0.27, 9)
-      }
+        [-12, 5, 1.11, 1],
+        [-16, 11, 1.18, 3],
+        [-11, 16, 0.69, 2],
+        [-21, 25, 0.94, 1],
+        [12, 8, 1.14, 3],
+        [16, 13, 0.95, 1],
+        [10, 23, 0.84, 2],
+        [19, 26, 0.75, 1],
+        [-17, 38, 0.81, 2],
+      ])
+        add(trees[k], x, d, s * (0.89 + 0.24 * random(x, d, 52)), d, 0.27, 9)
       for (const [x, d, s] of [
-        [-6, 6, 1.21],
-        [8, 9, 1.33],
-        [-12, 17, 1.7],
-        [16, 19, 1.8],
-      ]) {
+        [-8, 7, 1.27],
+        [15, 10, 1.15],
+        [-18, 17, 1.7],
+        [20, 20, 1.66],
+      ])
         add('Granite', x, d, s, d, 0.8, 0.96)
-      }
     }
-    // Crags bracketing the drop give a sight line to the lip from above.
-    // Leave both the central fall line and the long bypass unobstructed.
     const block = Math.floor((td * TILE) / cycle)
-    if (block >= 0) {
+    if (steepRow(td * TILE)) {
       const lane = Math.round(tx / 3)
-      for (let band = 0; band < 4; band++)
+      for (let band = 0; band < 4; band++) {
+        const id = block * 4 + band
         for (const side of [-1, 1]) {
-          const x =
-            lane * 96 + side * (17 + random(lane, block * 4 + band, side) * 11)
+          const x = lane * 96 + side * (17 + random(lane, id, side) * 11)
           if (Math.floor(x / TILE) !== tx) continue
           const { lip, depth } = cliffBand(x, block, band)
-          if (Math.floor(lip / TILE) !== td) continue
-          const rim = height(x, lip - 1)
+          if (Math.floor(lip / TILE) !== td || region(x, lip) !== CIRQUE)
+            continue
           const width = 3.8 + random(lane, band, side + 33) * 4
-          add('Buttress', x, lip - 1, width, side * band * 0.89, 0.83, 1, rim)
+          add('Buttress', x, lip - 1, width, side * band * 0.89, 0.83, 1)
           const crag = props[props.length - 1]
           crag.stretch = (0.42 * depth + width * 0.24) / width
           crag.top *= crag.stretch
         }
+        // Only exposed drops warrant a marker. A single board sits off
+        // the fall line about a second before takeoff, clear of the gullies.
+        const side = random(lane, id, 79) < 0.5 ? -1 : 1
+        const x = lane * 96 + side * (4.5 + 2 * random(lane, id, 82))
+        if (Math.floor(x / TILE) !== tx) continue
+        const { lip, exposure } = cliffBand(x, block, band)
+        const warning = lip - 32 - 5 * random(lane, id, 80)
+        if (exposure > 0.7 && Math.floor(warning / TILE) === td)
+          add('CliffWarning', x, warning, 1, -0.1 * side)
+      }
     }
-    // Lift pylons are obstacles too. Keep them tied to the same static cable.
-    const cable = 48 + Math.round((td * TILE - 48) / 1920) * 1920
-    if (Math.floor(cable / TILE) === td && (tx - 1) % 3 === 0) {
-      add(
-        'Tower',
-        tx * TILE,
-        cable,
-        1,
-        0,
-        0.43,
-        18 + profile(0, cable) - height(tx * TILE, cable),
-      )
+    const line = lift(tx * TILE, td * TILE)
+    if (
+      line &&
+      Math.floor(line.d / TILE) === td &&
+      Math.abs(tx * TILE + 16 - line.x) <= 240 &&
+      (tx * TILE - line.x - 32) % 96 === 0
+    ) {
+      const x = tx * TILE + 16
+      add('Tower', x, line.d, 1, 0, 0.43, line.y - height(x, line.d))
     }
     if (tx % 3 === 0) {
       const lane = tx / 3
-      const row = Math.floor((td * TILE) / 112)
-      const f = feature(lane, row)
-      if (f.active && Math.floor(f.d / TILE) === td) {
-        for (const side of [-1, 1]) {
+      const f = feature(lane, Math.floor((td * TILE) / 112))
+      if (f.active && !f.natural && Math.floor(f.d / TILE) === td) {
+        for (const side of [-1, 1])
           for (const dist of [1, 8])
             add(
               'Wand',
@@ -395,18 +607,26 @@ export function mountain(seed: number) {
               1,
               side === 1 ? 0 : Math.PI,
             )
+      }
+      const race = course(
+        Math.round(lane / 8),
+        Math.floor((td * TILE) / LENGTH),
+      )
+      if (race && race.x === lane * 96) {
+        for (let i = 0; i <= race.gates + 1; i++) {
+          const { x, d } = station(race, i)
+          if (Math.floor(d / TILE) !== td) continue
+          if (i === 0 || i > race.gates) {
+            add(i === 0 ? 'Start' : 'Finish', x, d)
+            props[props.length - 1].course = race
+          } else
+            for (const s of [-1, 1]) {
+              add(i % 2 ? 'RedGate' : 'BlueGate', x + s * 5.8, d)
+              const gate = props[props.length - 1]
+              gate.course = race
+              gate.gateX = x
+            }
         }
-      }
-      const d = td * TILE + 14
-      const x = center(lane, d)
-      if (region(x, d) === 0 && (d > 90 || lane !== 0)) {
-        const offset = 4.5 * Math.sin(td * 1.96 + lane * 5 + phase)
-        for (const s of [-1, 1])
-          add(td % 2 ? 'RedGate' : 'BlueGate', x + offset + s * 5.8, d)
-      }
-      if (region(x, d) === 0 || region(x, d) === 3) {
-        for (const s of [-1, 1])
-          add('Wand', x + s * 13, d, 0.98, s === 1 ? 0 : Math.PI)
       }
     }
     return props
@@ -417,11 +637,16 @@ export function mountain(seed: number) {
     random,
     noise,
     trail,
+    snow,
+    steepRow,
     region,
     height,
     profile,
     cliffBand,
     atKicker,
+    course,
+    station,
+    lift,
     scatter,
   }
 }
