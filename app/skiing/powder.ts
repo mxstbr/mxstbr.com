@@ -99,7 +99,11 @@ export function powderWake(
         0.9 * p.braking +
         p.impact,
     )
-    const spray = depth * load * smooth(3, 24, p.speed) * (1 - p.skid)
+    // An unweighting sends one last sheet of snow out over the old edge,
+    // even on corduroy. The main powder wake follows the new turn.
+    const kick = p.snap * (0.61 - 0.22 * p.snow.ice - 0.088 * p.snow.bumps)
+    const spray =
+      Math.max(depth * load, kick) * smooth(3, 24, p.speed) * (1 - p.skid)
     if (!p.airborne && spray > 0.025) {
       carry += dt * (20 + 146 * spray)
       const side = Math.sin(p.yaw),
@@ -111,10 +115,16 @@ export function powderWake(
         const k = emitted++,
           dot = puffs[k % capacity]
         const outside =
-          Math.abs(p.turn) > 0.11 ? -Math.sign(p.turn) : k % 2 ? 1 : -1
+          kick > 0.26
+            ? -p.releaseSide
+            : Math.abs(p.turn) > 0.11
+              ? -Math.sign(p.turn)
+              : k % 2
+                ? 1
+                : -1
         const along = -0.68 + 1.35 * random(k, 32)
         const offset = outside * (p.stance + 0.06 + 0.15 * random(k, 33))
-        const low = k % 3 === 0
+        const low = k % 3 === 0 || (kick > depth && k % 2 === 0)
         const fan =
           outside *
           (low

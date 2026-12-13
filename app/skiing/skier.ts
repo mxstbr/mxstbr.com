@@ -90,10 +90,52 @@ function limb(upper: Joint, lower: Joint, end: Joint) {
   }
 }
 
+// Paint the glint on the authored rocker and sidewall faces of Equipment.
+// In the bind pose only the skis extend past the heel and toe pieces.
+// Each top face bridges its two edges, so the signed edge coordinate
+// interpolates through zero over the ski's varying sidecut.
+function steelEdges(rig: T.Object3D) {
+  const enamel = rig.getObjectByName('Equipment')
+  const glint = { value: new T.Vector2() }
+  if (
+    enamel instanceof T.SkinnedMesh &&
+    enamel.material instanceof T.MeshStandardMaterial
+  ) {
+    enamel.material.onBeforeCompile = (shader) => {
+      shader.uniforms.edgeLight = glint
+      shader.vertexShader =
+        'varying vec2 steel;\n' +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+         steel=vec2(sign(position.x-.096*sign(position.x)),position.z);`,
+        )
+      shader.fragmentShader =
+        'uniform vec2 edgeLight; varying vec2 steel;\n' +
+        shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `float run=abs(steel.y);
+         float border=smoothstep(.49,.92,abs(steel.x));
+         float tip=smoothstep(.263,.483,run);
+         float charge=smoothstep(.26,.79,edgeLight.x);
+         float spark=edgeLight.y;
+         float polished=tip*(.083+.917*border);
+         vec3 gold=vec3(1.32,.568,.055);
+         outgoingLight=mix(outgoingLight,gold+.14*outgoingLight,
+           .795*polished*charge);
+         outgoingLight+=vec3(1.,.743,.285)*spark*polished;
+         #include <opaque_fragment>`,
+        )
+    }
+  }
+  return glint.value
+}
+
 export function athlete(models: T.Group) {
   const root = new T.Group(),
     pivot = new T.Group()
   const rig = models.getObjectByName('Freerider')!
+  const glint = steelEdges(rig)
   const joint = (name: string, parent?: Joint) =>
     new Joint(rig.getObjectByName(name)!, parent)
   const hips = joint('Hips'),
@@ -193,6 +235,8 @@ export function athlete(models: T.Group) {
     const pressure = p.turnLoad * (1 - hang)
     const rebound = p.release * (1 - hang)
     const spring = p.rebound * skiing
+    const snap = p.snap * skiing
+    glint.set(p.flex * skiing, snap)
     const absorb = skiing * clamp(p.snow.relief * 2.34, -0.37, 1)
     const spin = -p.rotation.spin * Math.PI * 2
     const flip = p.rotation.flip * Math.PI * 2
@@ -247,8 +291,8 @@ export function athlete(models: T.Group) {
       0.068 * trick -
       compress +
       rebound * (0.029 + 0.045 * soft) +
-      0.105 * spring * (1 - 0.75 * load) -
-      0.054 * p.bend * skiing -
+      (0.095 * spring + 0.048 * snap) * (1 - 0.65 * load) -
+      (0.066 + 0.013 * cut) * p.bend * skiing -
       0.021 * Math.abs(balance) -
       0.065 * moguls -
       0.058 * grab -
@@ -263,6 +307,7 @@ export function athlete(models: T.Group) {
       0.134 * lift +
       0.13 * compress -
       0.041 * spring +
+      0.033 * snap +
       0.023 * depth +
       0.048 * absorb -
       0.135 * look -
@@ -500,6 +545,7 @@ export function athlete(models: T.Group) {
         0.051 * s * flutter +
         0.051 * inside -
         0.184 * tuck +
+        0.054 * snap +
         0.15 * lift -
         0.148 * trick +
         0.04 * braking +

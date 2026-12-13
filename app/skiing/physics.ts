@@ -11,7 +11,7 @@ import {
   WILD,
   PARK,
 } from './mountain'
-import { MogulLine, LANE_WIDTH } from './moguls'
+import { MogulLine, LANE_WIDTH, SWING, mogulPhase } from './moguls'
 import { bank, project } from './halfpipe'
 import { Rotation } from './rotation'
 
@@ -78,6 +78,9 @@ export class Run {
   private edgeLoad = 0
   private spring = 0
   private springTime = 0
+  private radius = 0
+  releaseSide = 0
+  snap = 0
   flex = 0
   rebound = 0
   carve = 0
@@ -151,6 +154,9 @@ export class Run {
     return smooth(0.125, 0.2, t) * (1 - smooth(0.2, 0.31, t))
   }
 
+  get extension() {
+    return clamp(this.springTime)
+  }
   get bend() {
     return this.flex + this.spring * (1 - smooth(0, 0.29, this.springTime))
   }
@@ -262,8 +268,18 @@ export class Run {
     )
     // Gravity turns a slow approach back into the pipe. Steep snow
     // limits how much edge input can alter that trajectory.
+    // On firm snow, keep the early bite of a short turn but draw out the
+    // middle of a longer one. A reversal always takes the new edge at once.
+    const sweep = reversing ? 0 : carve * smooth(0.29, 0.72, this.edgeTime)
+    // The outside ski bites as the rider crosses it. Roll the pressure off
+    // through the fall line without a step in yaw rate.
+    const bite =
+      carve *
+      (0.53 * this.snap +
+        fast * (0.32 + 0.38 * smooth(0, 0.16, -heading * control)))
     const turnRate =
-      (control * grip * arc - (1 - Math.abs(control)) * centre) *
+      (control * (grip + bite) * arc * (1 - 0.26 * sweep) -
+        (1 - Math.abs(control)) * centre) *
       (1 - 0.86 * Math.abs(wallBank))
     // Both shoulders of a groove resist a long skid. Banking from
     // one to the other takes short pole plants. A sustained traverse
@@ -446,7 +462,8 @@ export class Run {
         slush * (1.65 + 0.115 * this.speed) +
         bumps * (0.43 + 5.4 * hump * hump)
       // As the ski straightens, the rider unweights it for the edge change.
-      const unload = this.rebound * smooth(0.05, 0.32, grade)
+      const unload = this.snap * smooth(0.05, 0.32, grade)
+      const running = this.flex * carve
       const scrub =
         (0.0094 +
           0.0066 * fast +
@@ -455,12 +472,13 @@ export class Run {
           0.0031 * slush -
           0.0031 * ice) *
           this.edge ** 2 *
-          (1 - 0.58 * unload) +
-        0.0058 * side ** 2
+          (1 - 0.73 * unload) *
+          (1 - 0.46 * running) +
+        (0.0058 - 0.0035 * running) * side ** 2
       const rebound =
         unload *
-        (14 + 2.5 * carve - 4 * float - 6 * slush - 9 * ice) *
-        (1 - 0.15 * smooth(36, 50, this.speed))
+        mix(28 + 8 * carve - 7 * float - 12 * slush - 18 * ice, 11.7, bumps) *
+        (1 - 0.79 * smooth(36, 47, this.speed))
       const acceleration =
         pull +
         rebound -
@@ -777,7 +795,7 @@ export class Run {
         this.edgeLoad =
         this.flex =
           0
-      this.rebound = this.spring = 0
+      this.snap = this.rebound = this.spring = 0
       return
     }
 
@@ -788,6 +806,8 @@ export class Run {
       if (this.edgeSide && this.flex > 0) {
         this.spring = this.flex
         this.springTime = 0
+        this.releaseSide = this.edgeSide
+        this.radius = smooth(0.34, 1.05, this.edgeAngle)
       }
       this.edgeTime = this.edgeAngle = this.edgeLoad = this.flex = 0
       this.edgeSide = side
@@ -803,22 +823,50 @@ export class Run {
       const length =
         this.edgeTime -
         this.unwind * (0.41 + 0.17 * this.float - 0.13 * this.carve)
-      this.flex =
-        smooth(0.23 + 0.075 * this.float, 0.55 + 0.075 * this.float, arc) *
-        (1 - smooth(1.07, 1.73, arc)) *
-        smooth(0.17, 0.34, length) *
-        (1 -
-          smooth(0.88 + 0.08 * this.float, 1.23 + 0.13 * this.float, length)) *
-        smooth(0.26, 0.71, this.edgeLoad) *
-        smooth(-0.05, 0.21, this.heading * side) *
-        smooth(7, 18, this.speed) *
-        (1 - this.snow.bumps)
+      // Pressure and direction change, not one target cadence, set the
+      // useful arc. Give softer turns time to build up and big GS arcs
+      // room to open, but let the edge wash out in a long traverse.
+      const { float, carve } = this
+      const bend =
+        smooth(0.132 + 0.195 * float, 0.324 + 0.268 * float, arc) *
+        smooth(0.174 + 0.025 * float, 0.287 + 0.046 * float, length) *
+        smooth(0.226, 0.565, this.edgeLoad) *
+        smooth(0.004, 0.152, this.heading * side)
+      const hold = length - 0.36 * carve - 0.1 * float
+      const rollOff =
+        (1 - smooth(0.94, 1.31, hold)) * (1 - smooth(1.25, 1.78, arc))
+      let ready = bend * rollOff * smooth(7, 18, this.speed)
+      if (this.snow.bumps > 0) {
+        // In the zipper line the skis are already turning back toward the
+        // fall line at the shoulder. Load from displacement into the groove
+        // and proximity to that shoulder instead of a big heading change.
+        const offset =
+          (this.x - LANE_WIDTH * Math.round(this.x / LANE_WIDTH)) * side
+        const shoulder = mogulPhase(this.d) * side
+        const jab =
+          smooth(0.12, 0.244, this.edgeTime) *
+          (1 - smooth(0.49, 0.69, this.edgeTime)) *
+          smooth(0.24, 0.55, this.edgeAngle) *
+          smooth(0.24, SWING * 0.82, offset) *
+          (1 - smooth(1.23, 1.8, offset)) *
+          smooth(-0.22, 0.48, shoulder) *
+          smooth(4.8, 10, this.speed)
+        ready = mix(ready, jab, this.snow.bumps)
+      }
+      this.flex = ready
     }
-    // Extend into the next arc. A deeper surface spreads the return
-    // over more of the transition and absorbs some of the stored force.
-    this.springTime += dt / (0.31 + 0.08 * this.float)
+    // Quick taps don't create free energy. A deep bend returns more speed
+    // over a longer extension than a cross-under in a mogul trough.
+    const duration = mix(
+      0.287 + 0.056 * this.radius + 0.053 * this.float,
+      0.205,
+      this.snow.bumps,
+    )
+    this.springTime += dt / duration
     const t = this.springTime
-    this.rebound = this.spring * smooth(0, 0.29, t) * (1 - smooth(0.3, 1, t))
+    this.rebound = this.spring * smooth(0, 0.227, t) * (1 - smooth(0.275, 1, t))
+    this.snap =
+      this.rebound * mix(0.55 + 0.45 * this.radius, 1, this.snow.bumps)
   }
 
   private nextLip(seconds: number, side: number, forward: number) {

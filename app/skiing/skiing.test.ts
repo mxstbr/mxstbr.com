@@ -448,7 +448,8 @@ test('the fall line builds speed, linked turns control it, and straightening res
     assert.ok(straight > (tuck ? 40 : 37))
     assert.ok(p.rush > 0.75)
     for (let i = 0; i < 8; i++) ski(0.75, i % 2 ? 1 : -1)
-    assert.ok(p.speed > 26 && p.speed < straight * 0.75)
+    // Linked releases carry more speed than a skidded traverse.
+    assert.ok(p.speed > 29 && p.speed < straight * 0.86)
     assert.ok(p.rush < 0.05)
     ski(4, 0)
     assert.ok(p.speed > straight * 0.85)
@@ -553,17 +554,53 @@ test('a loaded edge springs into the next turn, a tap or a sustained skid cannot
     const early = change(0.38, 0.94, 0, direction)
     const carve = change(0.56, 0.035, 1, direction)
     const powder = change(0.74, 0.94, 0, direction)
-    const late = change(1.3, 0.035, 1, direction)
+    const long = change(1.34, 0.035, 1, direction)
+    const late = change(2.05, 0.035, 1, direction)
     assert.ok(
       tap.spring === 0 &&
         late.spring === 0 &&
         early.spring < 0.22 &&
         early.gain < 0,
     )
-    assert.ok(carve.spring > 0.92 && carve.gain > 1.2)
+    assert.ok(carve.spring > 0.92 && carve.gain > 3.1)
+    assert.ok(long.spring > 0.92 && long.gain > 3.7)
     assert.ok(powder.spring > 0.85 && powder.gain < carve.gain)
     assert.ok(carve.speed > late.speed + 4)
   }
+})
+
+test('both quick and long linked groomer arcs rebound at the old outside ski', () => {
+  for (const steer of [0.7, 1])
+    for (const seconds of [0.43, 0.8, 1.45]) {
+      const snow = { ...world.snow(0, 0), groomed: 1, depth: 0.032, tracked: 0 }
+      const p = new Run({
+        ...world,
+        snow: () => snow,
+        height: (_x, d) => -BASE_GRADE * d,
+        atKicker: () => false,
+      })
+      const input = controls()
+      p.speed = 34
+      let direction = 1,
+        flashes = 0
+      for (let turn = 0; turn < 14; turn++) {
+        input.steer = direction * steer
+        const count = Math.round((turn ? seconds : seconds / 2) / dt)
+        let peak = 0
+        for (let i = 0; i < count; i++) {
+          p.step(dt, input, [])
+          if (p.snap > 0.28) assert.equal(p.releaseSide, -direction)
+          peak = Math.max(peak, p.snap)
+        }
+        if (peak > 0.34) flashes++
+        direction = -direction
+      }
+      assert.ok(
+        flashes >= 10,
+        `${seconds}s at ${steer} pressure returned ${flashes} times`,
+      )
+      assert.ok(p.speed > 29 && p.speed < 44)
+    }
 })
 
 test('flat skis wander at high speed without panning the camera and steady on edge', () => {
@@ -1382,7 +1419,8 @@ test('a regular rhythm links the moguls, a straight run cannot', () => {
   for (const power of [0, 0.75, 1]) {
     const p = new Run(mountain(100002))
     const input = controls()
-    let moves = 0
+    let moves = 0,
+      releases = 0
     for (let i = 0; i < 3600 && p.d < 244; i++) {
       if (i % 4 === 0 && p.d >= 24) {
         // Just one alternating press per beat, with a little timing error.
@@ -1391,8 +1429,12 @@ test('a regular rhythm links the moguls, a straight run cannot', () => {
         if (steer !== input.steer) moves++
         input.steer = steer
       }
+      const previously = p.snap
       p.step(dt, input, [])
+      if (previously <= 0.54 && p.snap > 0.54) releases++
     }
+    if (power) assert.ok(releases >= 30 && p.speed > 14.5)
+    else assert.equal(releases, 0)
     assert.ok(p.d >= 244 && !p.fall)
     assert.ok(moves <= 43)
     assert.equal(p.moguls.streak, power ? Math.floor(244 / BEAT) - 5 : 0)
@@ -1510,7 +1552,9 @@ test('reversing a fast carve leaves a useful window after unwinding', () => {
       p.step(dt, { ...controls(), steer: 1 }, [])
       if (p.flex > 0.62) window += dt
     }
-    assert.ok(window > 0.4 && window < 0.8 && p.flex === 0)
+    if (deep) assert.ok(window > 0.46 && window < 0.8)
+    else assert.ok(window > 1.05 && window < 1.32)
+    assert.equal(p.flex, 0)
   }
 })
 

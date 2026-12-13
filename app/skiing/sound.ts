@@ -95,7 +95,9 @@ export function sound(context: AudioContext) {
     spindrift = channel('bandpass', true, 1.18),
     whistle = channel('bandpass', true, 18),
     thump = channel('lowpass'),
-    pass = channel('bandpass', true)
+    pass = channel('bandpass', true),
+    sweep = channel('bandpass', true, 1.21),
+    pop = channel('lowpass', true, -0.72)
   let score = 0
   function update(p: Run, near: Prop[]) {
     const speed = p.speed / MAX_SPEED
@@ -179,6 +181,21 @@ export function sound(context: AudioContext) {
           p.skid * 0.39),
       295 + 135 * speed + 255 * plume + 58 * grain,
       outside,
+    )
+    // Weight leaves the old outside foot with a low, short compression
+    // followed by the brighter swish of the tails across the slope.
+    const kick = p.snap * (1 - 0.23 * bumps)
+    const phase = p.extension
+    const transfer = p.releaseSide * (smooth(0.08, 0.86, phase) * 1.49 - 0.79)
+    pop(
+      kick * (1 - smooth(0.23, 0.6, phase)) * 1.14,
+      275 - 150 * phase,
+      -0.4 * p.releaseSide,
+    )
+    sweep(
+      kick * (0.404 + 0.11 * cut - 0.08 * depth) * smooth(0.052, 0.283, phase),
+      (832 + 1700 * cut + 660 * ice - 419 * depth) * (0.61 + phase),
+      transfer,
     )
     // A hard, narrow rasp over polished ice. Wet granular snow breaks
     // into slower, irregular bursts as the shovels push water aside.

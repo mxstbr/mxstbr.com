@@ -565,8 +565,9 @@ export default function Skiing() {
               right for a safety grab, or on the left for a mute.
             </p>
             <p>
-              Switch edges when the marks beside your skis turn gold to spring
-              into the next turn. Hold a turn longer to slow down.
+              Watch for a gold glint along your skis. Switch edges to spring
+              into the next turn. Try quick changes in the moguls and long arcs
+              on groomers. Hold past the glint to slow down.
             </p>
             <p>
               In the air, steer to spin. Up pitches you forward and down pitches
